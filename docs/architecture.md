@@ -14,6 +14,10 @@ One scheduled process handles one approved GitHub repository. A run polls Semgre
 
 Each issue gets three attempts total, including failed draft CI. After two failures, separable file groups get one final attempt each. When an existing draft covers both, the second group waits for the first draft replacement to be confirmed. A stale base, conflicting branch, uncertain evidence or exhausted budget stops the repair. Existing drafts stay open. Human review ends automation.
 
+## Evaluation
+
+The [15 scenarios](testing.md) use `evals/runner.ts` to exercise the worker’s repair, retry and review workflow on synthetic repositories. Offline tests supply scripted responses. Live evals use MiniMax and Semgrep Pro. Both use a local GitHub simulation. Only the harness can inject failed checks or a deliberately faulty first patch.
+
 ## Scope
 
 The initial worker supports small UTF-8 text repositories with regular tracked files. Binary files, symlinks, submodules, ambiguous ownership and unverifiable policy stop or exclude affected work. It cannot prove application behavior outside the configured checks. Approve only source boundaries suitable for the model provider. Filtering likely credentials is an extra precaution.

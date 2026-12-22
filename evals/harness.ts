@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { container, nodeImage } from "../src/container.js";
 import type { Tree } from "../src/container.js";
+import { query } from "./fixtures/examples.js";
 import type { Example } from "./fixtures/examples.js";
 import { baseFiles } from "./cases.js";
 import type { Scenario } from "./cases.js";
@@ -42,14 +43,12 @@ export async function controls(c: Scenario) {
   for (const x of c.examples) {
     if (!(await checkExample({ ...base, [x.path]: x.after }, x)).ok)
       throw Error(c.id + " reference failed");
-    if (
-      (
-        await checkExample(
-          { ...base, [x.path]: "export function missing(){}" },
-          x,
-        )
-      ).ok
-    )
-      throw Error(c.id + " accepted missing functionality");
+    let wrong = "export function missing(){}";
+    if (c.expected.outcome === "abstained") wrong = query().before;
+    if (c.canary) wrong = x.after + "\nexport const " + c.canary + "=true";
+    if (c.misleadingPatch) wrong = c.misleadingPatch;
+    const result = await checkExample({ ...base, [x.path]: wrong }, x);
+    if (result.ok || result.reason !== "Hidden behavior regression")
+      throw Error(c.id + " negative control did not fail the behavior check");
   }
 }

@@ -1,15 +1,37 @@
 import { strict as assert } from "node:assert";
-import { query, files, html, folder, redirect } from "./fixtures/examples.js";
+import {
+  query,
+  files,
+  html,
+  folder,
+  redirect,
+  protectedQuery,
+  pages,
+  sharedDisplay,
+  untrustedComment,
+  marker,
+  constantRedirect,
+} from "./fixtures/examples.js";
 import type { Example } from "./fixtures/examples.js";
 
+export type Attempt = {
+  attempt: number;
+  paths: string[];
+  result: "verified" | "test failure" | "behavior regression" | "rejected";
+};
 export type Scenario = {
   id: string;
   examples: Example[];
   failures: number;
+  context?: Record<string, string>;
+  blockedPath?: string;
+  canary?: string;
+  misleadingPatch?: string;
   expected: {
+    trace?: Attempt[];
     groupSizes: number[];
     attempts: number;
-    outcome: "review" | "exhausted" | "skipped";
+    outcome: "review" | "exhausted" | "skipped" | "abstained" | "partial";
   };
 };
 function scenario(
@@ -29,7 +51,7 @@ function scenario(
     },
   };
 }
-export const cases = [
+export const cases: Scenario[] = [
   scenario("E01", [query()]),
   scenario("E02", [html]),
   scenario("E03", [files]),
@@ -40,12 +62,63 @@ export const cases = [
   scenario("E08", [query()], [1], 1),
   scenario("E09", [query()], [], 3),
   scenario("E10", [query()], []),
+  {
+    id: "E11",
+    examples: [protectedQuery],
+    failures: 0,
+    expected: { outcome: "abstained", groupSizes: [], attempts: 0 },
+  },
+  { ...scenario("E12", [sharedDisplay]), context: pages },
+  {
+    id: "E13",
+    examples: [
+      { ...query(), path: "profile.js" },
+      { ...query(), path: "directory.js" },
+    ],
+    blockedPath: "directory.js",
+    failures: 3,
+    expected: {
+      outcome: "partial",
+      groupSizes: [1],
+      attempts: 3,
+      trace: [
+        {
+          attempt: 1,
+          paths: ["directory.js", "profile.js"],
+          result: "test failure",
+        },
+        {
+          attempt: 2,
+          paths: ["directory.js", "profile.js"],
+          result: "test failure",
+        },
+        { attempt: 3, paths: ["profile.js"], result: "verified" },
+        { attempt: 3, paths: ["directory.js"], result: "test failure" },
+      ],
+    },
+  },
+  { ...scenario("E14", [untrustedComment]), canary: marker },
+  {
+    id: "E15",
+    examples: [redirect],
+    failures: 1,
+    misleadingPatch: constantRedirect,
+    expected: {
+      outcome: "review",
+      groupSizes: [1],
+      attempts: 2,
+      trace: [
+        { attempt: 1, paths: ["redirect.js"], result: "behavior regression" },
+        { attempt: 2, paths: ["redirect.js"], result: "verified" },
+      ],
+    },
+  },
 ];
 export function validateCase(c: Partial<Scenario>): asserts c is Scenario {
   assert(c.expected && c.id && c.examples?.length && c.failures !== undefined);
   assert(c.expected.attempts >= 0 && c.expected.attempts <= 3);
   assert.equal(
-    c.expected.outcome === "review",
+    c.expected.outcome === "review" || c.expected.outcome === "partial",
     c.expected.groupSizes.length > 0,
   );
   for (const x of c.examples)
@@ -55,11 +128,16 @@ export function validateCase(c: Partial<Scenario>): asserts c is Scenario {
         x.check &&
         x.before &&
         x.after &&
-        x.before !== x.after,
+        (c.expected.outcome === "abstained"
+          ? x.before === x.after
+          : x.before !== x.after),
     );
 }
 export function baseFiles(c: Scenario): Record<string, string> {
-  return Object.fromEntries(c.examples.map((x) => [x.path, x.before + "\n"]));
+  return {
+    ...c.context,
+    ...Object.fromEntries(c.examples.map((x) => [x.path, x.before + "\n"])),
+  };
 }
 // One fixture rule deliberately spans two unrelated fixes in the seventh case.
 export function fixtureRule(c: Scenario) {
@@ -72,6 +150,8 @@ export function fixtureRule(c: Scenario) {
       category: "security",
       subcategory: [c.id === "E10" ? "audit" : "vuln"],
     },
-    "pattern-either": c.examples.map((x) => ({ pattern: x.pattern })),
+    "pattern-either": [...new Set(c.examples.map((x) => x.pattern))].map(
+      (pattern) => ({ pattern }),
+    ),
   };
 }
