@@ -6,6 +6,7 @@ import { repairer } from "../src/repair.js";
 import { digest, snapshot } from "../src/rules.js";
 import { scan } from "../src/semgrep.js";
 import type { Hit } from "../src/semgrep.js";
+import { safeFailure } from "../src/tools.js";
 import { cases, fixtureRule, baseFiles } from "./cases.js";
 import type { Scenario } from "./cases.js";
 import { grade } from "./grade.js";
@@ -64,17 +65,12 @@ for (const c of cases)
       const reason =
         e instanceof Error &&
         [
-          "Model unavailable",
-          "Insufficient evidence for repair",
           "Stale baseline",
-          "Unsafe evidence",
           "Missing diagnosis",
           "Fixture not reproduced",
-          "Missing approved model input",
-          "Git operation failed",
         ].includes(e.message)
           ? e.message
-          : "Required live operation failed";
+          : safeFailure(e, "Required live operation failed");
       const observed: Observation = {
         outcome: "blocked",
         reason,

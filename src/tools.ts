@@ -14,17 +14,89 @@ export type Request = {
   failure?: string;
   occupiedTests?: string[];
 };
+export const stopReasons = [
+  "already_protected",
+  "missing_context",
+  "unsafe_change",
+] as const;
+export type StopReason = (typeof stopReasons)[number];
+export class Abstention extends Error {
+  constructor(readonly reason: StopReason) {
+    super("Insufficient evidence for repair");
+  }
+}
+
+// These labels can cross the child-process boundary and enter the journal.
+// Never forward arbitrary exceptions, source fragments or provider messages.
+const reportable = new Set([
+  "Model unavailable",
+  "Model timed out",
+  "Model process exited",
+  "Missing tool decision",
+  "Unexpected tool response",
+  "Missing approved model input",
+  "Insufficient evidence for repair",
+  "Unsafe evidence",
+  "Unsafe patch",
+  "Unsafe patch rationale",
+  "Unsafe patch coverage",
+  "Missing patch rationale",
+  "Missing patch coverage",
+  "Unknown source",
+  "Change needs one exact anchor",
+  "Invalid source change",
+  "Suppression forbidden",
+  "Weakened tests",
+  "Outside repair scope",
+  "No source repair",
+  "Empty diagnosis",
+  "Incomplete diagnosis",
+  "Unconfirmed diagnosis",
+  "Unconfirmed abstention",
+  "Missing candidate",
+  "Git operation failed",
+  "Invalid Git revision",
+  "Invalid Git path",
+  "Unsupported Git entry",
+]);
+export function safeFailure(error: unknown, fallback: string) {
+  return error instanceof Error && reportable.has(error.message)
+    ? error.message
+    : fallback;
+}
+
 const sensitive =
   /-----BEGIN .*PRIVATE KEY|(?:api[_-]?key|secret|token|password)["']?\s*[:=]\s*["'`][^"'`]{4,}|(?:gh[pousr]_|github_pat_|sk-)[\w-]{10,}|Bearer\s+\S{8,}/i;
-export function safeText(text: string, secrets: string[]) {
+export function safeText(text: string, secrets: string[], label = "evidence") {
   if (
     !text.trim() ||
     text.length > 800 ||
     sensitive.test(text) ||
     secrets.some((s) => s && text.includes(s))
   )
-    throw Error("Unsafe evidence");
+    throw Error("Unsafe " + label);
   return text.trim();
+}
+export function validateProposal(p: Proposal, secrets: string[]) {
+  for (const field of ["rationale", "coverage"] as const) {
+    if (!p[field]?.trim()) throw Error("Missing patch " + field);
+    safeText(p[field], secrets, "patch " + field);
+  }
+  const edits = JSON.stringify(p.edits);
+  if (secrets.some((s) => s && edits.includes(s))) throw Error("Unsafe patch");
+  return p;
+}
+
+export function confirmsHit(h: Hit | undefined, quote: string, files: Tree) {
+  return Boolean(
+    h &&
+    quote.trim() &&
+    files[h.path]
+      ?.split("\n")
+      .slice(h.line - 1, h.end)
+      .join("\n")
+      .includes(quote),
+  );
 }
 export function sourceView(
   tree: Tree,
@@ -55,16 +127,7 @@ export function validateGroups(
     if (!g.members.length) throw Error("Empty diagnosis");
     for (const { index, quote } of g.members) {
       const h = hits[index];
-      if (
-        !h ||
-        used.has(index) ||
-        !quote.trim() ||
-        !files[h.path]
-          ?.split("\n")
-          .slice(h.line - 1, h.end)
-          .join("\n")
-          .includes(quote)
-      )
+      if (used.has(index) || !confirmsHit(h, quote, files))
         throw Error("Unconfirmed diagnosis");
       used.add(index);
     }

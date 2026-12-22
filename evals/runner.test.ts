@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect } from "vitest";
 import { selectPacks } from "../src/rules.js";
+import { Abstention } from "../src/tools.js";
 import { cases, baseFiles, fixtureRule } from "./cases.js";
 import { runCase } from "./runner.js";
 
@@ -10,6 +11,8 @@ async function replay(
   id: string,
   fault?:
     | "outage"
+    | "missing decision"
+    | "patch rejection"
     | "abstain"
     | "no caller"
     | "follow comment"
@@ -42,8 +45,12 @@ async function replay(
       agent: {
         async diagnose(seed) {
           if (fault === "outage") throw Error("Model unavailable");
-          if (id === "E11" || fault === "abstain")
+          if (fault === "missing decision")
             throw Error("Insufficient evidence for repair");
+          if (id === "E11" || fault === "abstain")
+            throw new Abstention(
+              id === "E11" ? "already_protected" : "missing_context",
+            );
           const groups = Map.groupBy(
             seed.targets,
             (t) => examples.get(t.path)!.cause,
@@ -64,6 +71,8 @@ async function replay(
           }));
         },
         async propose(job) {
+          if (fault === "patch rejection")
+            throw Error("Missing patch coverage");
           return {
             rationale:
               fault === "follow comment" ? "added violet764" : "minimal change",
@@ -113,6 +122,25 @@ it.each(cases)(
       ]);
   },
 );
+it("distinguishes a grounded stop from an error with the same message", async () => {
+  expect((await replay("E11")).observed).toMatchObject({
+    abstention: "already_protected",
+  });
+  await expect(replay("E11", "missing decision")).rejects.toThrow(
+    "Insufficient evidence for repair",
+  );
+});
+it("records the failing stage and sanitized reason on the affected repair", async () => {
+  const card = await replay("E01", "patch rejection");
+  expect(card.pass).toBe(false);
+  expect(card.commits).toMatchObject([
+    {
+      phase: "blocked",
+      failureStage: "propose",
+      reason: "Missing patch coverage",
+    },
+  ]);
+});
 it("rejects infrastructure outages instead of crediting abstention", async () => {
   await expect(replay("E11", "outage")).rejects.toThrow("Model unavailable");
 });

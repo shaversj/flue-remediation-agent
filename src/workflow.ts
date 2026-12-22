@@ -3,7 +3,7 @@ import type { Archive } from "./archive.js";
 import type { Tree } from "./container.js";
 import type { Ledger, Job } from "./state.js";
 import type { Proposal } from "./tools.js";
-import { edit } from "./tools.js";
+import { Abstention, edit, safeFailure } from "./tools.js";
 import { checkPatch } from "./verify.js";
 import type { Verification } from "./verify.js";
 
@@ -92,6 +92,7 @@ export async function drive(ledger: Ledger, api: Services) {
     }
     const save = () => ledger.save(job);
     let checkingEligibility = false;
+    let generation: Job["failureStage"];
 
     try {
       while (true) {
@@ -126,10 +127,14 @@ export async function drive(ledger: Ledger, api: Services) {
           job.attempts++;
           job.phase = "generating";
           save();
+          generation = "propose";
           const p = await api.propose(job, base);
+          generation = "validate";
           const files = edit(base, p.edits, allowed, testRoots);
+          generation = "commit";
           job.head = api.git.commit(files, job.base);
           job.tree = api.git.treeId(job.head);
+          generation = undefined;
           job.rationale = p.rationale;
           job.coverage = p.coverage;
           job.phase = "verify";
@@ -176,19 +181,18 @@ export async function drive(ledger: Ledger, api: Services) {
         job.unavailableUntil ??=
           job.deadline ?? Date.now() + (api.recoveryMs ?? 900000);
       } else job.phase = "blocked";
+      job.failureStage = generation;
+      const fallback = generation
+        ? {
+            propose: "Patch generation failed",
+            validate: "Patch validation failed",
+            commit: "Candidate commit failed",
+          }[generation]
+        : "Required operation unavailable";
       job.last =
-        error instanceof Error &&
-        [
-          "Insufficient evidence for repair",
-          "Model unavailable",
-          "Missing candidate",
-          "Suppression forbidden",
-          "Weakened tests",
-          "Outside repair scope",
-          "No source repair",
-        ].includes(error.message)
-          ? error.message
-          : "Required operation unavailable";
+        error instanceof Abstention
+          ? "Patch declined (" + error.reason + ")"
+          : safeFailure(error, fallback);
       save();
     }
   }

@@ -230,3 +230,40 @@ it("passes only scoped failure evidence to split retries", async () => {
   ]);
   ledger.close();
 });
+
+it.each([
+  ["propose", "Unsafe patch coverage", "Unsafe patch coverage"],
+  ["propose", "opaque provider details", "Patch generation failed"],
+  ["validate", "wrong", "Change needs one exact anchor"],
+  ["commit", "Git operation failed", "Git operation failed"],
+])(
+  "records the failing patch stage %s without raw error text (%s)",
+  async (stage, input, expected) => {
+    const { ledger, api, git } = setup();
+    if (stage === "propose")
+      api.propose = async () => {
+        throw Error(input);
+      };
+    if (stage === "validate")
+      api.propose = async () => ({
+        edits: [{ path: "0.js", before: input, after: "done" }],
+        rationale: "bind",
+        coverage: "no tests",
+      });
+    if (stage === "commit")
+      git.commit = () => {
+        throw Error(input);
+      };
+    try {
+      await drive(ledger, api);
+      expect(ledger.jobs()).toMatchObject([
+        { phase: "blocked", failureStage: stage, attempts: 1, last: expected },
+      ]);
+      expect(JSON.stringify(ledger.jobs())).not.toContain(
+        "opaque provider details",
+      );
+    } finally {
+      ledger.close();
+    }
+  },
+);

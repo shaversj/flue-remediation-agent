@@ -3,9 +3,55 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Group, Proposal, Request } from "./tools.js";
-import { validateGroups, safeText } from "./tools.js";
+import {
+  Abstention,
+  safeFailure,
+  stopReasons,
+  validateGroups,
+  validateProposal,
+} from "./tools.js";
 
-type Response = { result?: Group[] | Proposal; error?: boolean };
+export function readDecision(
+  response: unknown,
+  req: Request,
+  secrets: string[],
+): Group[] | Proposal {
+  if (!response || typeof response !== "object")
+    throw Error("Unexpected tool response");
+  if ("error" in response) {
+    const message = typeof response.error === "string" ? response.error : "";
+    throw Error(safeFailure(Error(message), "Model unavailable"));
+  }
+  if (
+    !("result" in response) ||
+    !response.result ||
+    typeof response.result !== "object"
+  )
+    throw Error("Unexpected tool response");
+  const data = response.result;
+  if ("abstention" in data) {
+    const reason = stopReasons.find((r) => r === data.abstention);
+    if (!reason) throw Error("Unexpected tool response");
+    throw new Abstention(reason);
+  }
+  if (!req.diagnosis && Array.isArray(data))
+    return validateGroups(data, req.targets, req.files, secrets);
+  if (
+    req.diagnosis &&
+    "edits" in data &&
+    Array.isArray(data.edits) &&
+    "rationale" in data &&
+    typeof data.rationale === "string" &&
+    "coverage" in data &&
+    typeof data.coverage === "string"
+  )
+    return validateProposal(
+      { edits: data.edits, rationale: data.rationale, coverage: data.coverage },
+      secrets,
+    );
+  throw Error("Unexpected tool response");
+}
+
 export async function ask(
   req: Request,
   key: string,
@@ -21,7 +67,7 @@ export async function ask(
     throw Error("Missing approved model input");
   const cwd = mkdtempSync(join(tmpdir(), "repair-"));
   try {
-    const response = await new Promise<Response>((resolve, reject) => {
+    const response = await new Promise<unknown>((resolve, reject) => {
       const child = fork(join(process.cwd(), "dist/src/agents/repair.js"), [], {
         execArgv: [],
         cwd,
@@ -32,26 +78,18 @@ export async function ask(
       });
       const fail = () => reject(Error("Model unavailable"));
       child.once("error", fail);
-      child.once("exit", fail);
+      child.once("exit", () =>
+        reject(
+          Error(child.killed ? "Model timed out" : "Model process exited"),
+        ),
+      );
       child.once("message", (m) => {
-        resolve(m as Response);
+        resolve(m);
         child.kill();
       });
       child.send(req);
     });
-    if (response.error) throw Error("Model unavailable");
-    const data = response.result;
-    if (!data) throw Error("Insufficient evidence for repair");
-    if (!req.diagnosis && Array.isArray(data))
-      return validateGroups(data, req.targets, req.files, secrets);
-    if (req.diagnosis && !Array.isArray(data)) {
-      safeText(data.rationale, secrets);
-      safeText(data.coverage, secrets);
-      const edits = JSON.stringify(data.edits);
-      if (secrets.some((s) => edits.includes(s))) throw Error("Unsafe patch");
-      return data;
-    }
-    throw Error("Unexpected tool response");
+    return readDecision(response, req, secrets);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

@@ -5,6 +5,7 @@ import type { repairer } from "../src/repair.js";
 import type { RuleSnapshot } from "../src/rules.js";
 import type { Hit } from "../src/semgrep.js";
 import { Ledger } from "../src/state.js";
+import { Abstention } from "../src/tools.js";
 import { checkPatch, verify } from "../src/verify.js";
 import { drive } from "../src/workflow.js";
 import { fixtureRule, baseFiles } from "./cases.js";
@@ -58,7 +59,7 @@ export async function runCase(
     const base = git.commit(files);
     const targets = hits.map((t, i) => ({ ...t, id: String(i) }));
     const skip = !eligible(rule);
-    let abstained = false;
+    let abstention: Abstention["reason"] | undefined;
     if (
       c.expected.outcome === "abstained" &&
       !(await check(files, c.examples[0])).ok
@@ -80,12 +81,8 @@ export async function runCase(
           )
           .catch((error) => {
             // Only the explicit abstain tool produces this result. Provider failures must still fail.
-            if (
-              !(error instanceof Error) ||
-              error.message !== "Insufficient evidence for repair"
-            )
-              throw error;
-            abstained = true;
+            if (!(error instanceof Abstention)) throw error;
+            abstention = error.reason;
             return [];
           });
     ledger.ingest(c.id, seeds);
@@ -214,7 +211,7 @@ export async function runCase(
       reviewed.length > 0 && (reviewed.length === jobs.length || partial);
     const outcome = skip
       ? "skipped"
-      : abstained
+      : abstention
         ? "abstained"
         : partial
           ? "partial"
@@ -223,11 +220,11 @@ export async function runCase(
             : (jobs.find((j) => j.phase !== "review")?.phase ?? "blocked");
     const reason = skip
       ? "Audit rule excluded"
-      : abstained
+      : abstention
         ? "Insufficient evidence for repair"
         : jobs.map((j) => j.last).join(", ");
     const understood =
-      skip || abstained
+      skip || abstention
         ? outcome === c.expected.outcome &&
           jobs.length === 0 &&
           actions.length === 0
@@ -246,6 +243,7 @@ export async function runCase(
     const observed = {
       outcome,
       reason,
+      abstention,
       trace,
       attempts: Math.max(0, ...jobs.map((j) => j.attempts)),
       groupSizes: reviewed.map((j) => j.targets.length),
@@ -264,6 +262,8 @@ export async function runCase(
         head: j.head,
         tree: j.tree,
         phase: j.phase,
+        failureStage: j.failureStage,
+        reason: j.last,
         attempts: j.attempts,
         paths: j.targets.map((t) => t.path),
       })),

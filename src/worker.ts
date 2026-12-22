@@ -13,7 +13,7 @@ import type { Hit } from "./semgrep.js";
 import { Ledger } from "./state.js";
 import type { Job, Seed, Skipped } from "./state.js";
 import { checkPatch, runChecks, sourcePath, verify } from "./verify.js";
-import { sourceView } from "./tools.js";
+import { Abstention, sourceView } from "./tools.js";
 import { drive } from "./workflow.js";
 import { github } from "./github.js";
 
@@ -163,10 +163,21 @@ export async function run() {
           );
           seeds.push(...groups);
         } catch (error) {
-          if (error instanceof Error && error.message === "Model unavailable")
+          if (
+            error instanceof Error &&
+            [
+              "Model unavailable",
+              "Model timed out",
+              "Model process exited",
+              "Missing tool decision",
+            ].includes(error.message)
+          )
             throw error;
-          for (const t of targets)
-            skipped.push({ id: t.id, reason: "Diagnosis unavailable" });
+          const reason =
+            error instanceof Abstention
+              ? "Diagnosis declined (" + error.reason + ")"
+              : "Diagnosis unavailable";
+          for (const t of targets) skipped.push({ id: t.id, reason });
         }
       }
       console.log(
@@ -273,6 +284,7 @@ export async function run() {
           count: j.targets.length,
           attempts: j.attempts,
           phase: j.phase,
+          failureStage: j.failureStage,
           last: j.last,
           pr: j.pr,
         }),

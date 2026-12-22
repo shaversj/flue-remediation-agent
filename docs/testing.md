@@ -37,6 +37,8 @@ The first scorecard for each case stays in `.state/scorecards/first-E*.json`. Ea
 
 Run just the five new cases with `npm run eval -- -t 'E1[1-5]'` or a single case with `npm run eval -- -t E07`.
 
+For diagnosis stops, `observed.abstention` records the model’s reason. For patch failures, use `commits[].paths`, `failureStage` and `reason` to identify the affected repair in a grouped or split run. An absent candidate means that attempt never reached verification.
+
 To reuse trusted baseline scans across local runs, run `node dist/evals/baselines.js` and set `REPLAY_BASELINES` to the printed directory. Only use locally generated, private baseline files. The harness checks the fixture, scanner and rule key. Every patch still receives a new Pro scan.
 
 ## Local validation on December 22, 2026
