@@ -1,0 +1,43 @@
+# Setup
+
+Use a trusted worker directory outside the repository being repaired. A repository administrator configures the pilot once. Developers only review the resulting PRs.
+
+## Local prerequisites
+
+Use Node 24.14 or later, npm, Git, GitHub CLI and Docker. Run the commands from this project root.
+
+```sh
+npm ci
+npm run build
+npm test
+docker pull node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+docker pull semgrep/semgrep@sha256:b68f9b68483955b85042dac7b4533757779625a02dcf91e470da4c2df1b430be
+```
+
+Keep `SEMGREP_APP_TOKEN` and `MINIMAX_API_KEY` in the ignored root `.env` with owner-only permissions. Supply `SEMGREP_API_TOKEN` separately if the Pro token lacks Web API read access. The worker accepts environment overrides. The live eval reads the two keys from the root file. Flue uses the MiniMax-M4 model via its built-in MiniMax provider. Confirm the account region and permission to send source excerpts before using real code.
+
+```sh
+npm run prepare:rules -- javascript typescript python java golang
+npm run test:containers
+```
+
+The authenticated registry download pins the six common packs and requested language packs in `.state/pro-rules/`. Prepare `ruby` or `php` as needed. The worker selects all matching languages from the base tree. Existing files are reused. Validate upgrades in a separate directory using `RULES_DIR`, coordinate the same rule contents with CI, and retire outstanding repairs before switching policies. Include all required additional licensed and custom policy files in the configuration. A missing pack, conflicting rule definition or digest change stops verification.
+
+## Onboard one repository
+
+Copy [worker.example.json](worker.example.json) to `.state/worker.json` and replace the examples. Use `REMEDIATION_CONFIG` to select another private file. Never accept this file from a candidate checkout.
+
+- Match GitHub's exact repository and default branch to the Semgrep deployment, project and primary branch IDs. Check the [scan response](https://docs.semgrep.dev/api-reference/v2/scansservice/list-scans) and [issue response](https://docs.semgrep.dev/api-reference/v2/issuesservice/list-issues) against the account before enabling writes. An issue needs an open untriaged status, the exact rule path and current reported location.
+- Where the issue lacks the exact scan association or source lines, have trusted CI provide `.state/reports/<scan-id>.json`. It contains `scan`, `commit` and an `issues` array of `id`, `matchBasedId`, `rule`, `path`, `line` and `signature`. Use the span signature from `parseReport` in `src/semgrep.ts` on the original scan. Ambiguous or unmatched records are skipped. The worker always runs a complete local Pro baseline.
+- Set disjoint component roots, owners, individual reviewers, test directories and real build and test commands as argument arrays. Timeout is in milliseconds. Each check starts in a separate clean container. Pin an image containing the toolchain and offline dependencies. Supply stable exact test-output lines that prove required tests ran.
+- Provide a short-lived, read-only GitHub App installation token as `GH_READ_TOKEN` from a trusted launcher. It needs repository content, PR, Actions and check read access. Keep publisher credentials out of the target repository and all candidate CI jobs.
+
+## Rollout
+
+1. Run `npm start` with `inspect`. Reconcile the latest completed scan against trusted CI, including skipped IDs recorded in the private SQLite `scans` table. No source is sent to MiniMax.
+2. After approving the source boundary, set `sourceApproved` and use `verify`. The worker generates and checks local commits without GitHub writes. Inspect, verification and publishing use separate histories.
+3. Test `publish` only in an authorized test repository. Isolate push and PR workflows from secrets and write permissions, protect the base through handoff and restrict writes to the worker branch. Confirm `isolatedCI` and `protectedHandoff` only after testing those controls. Provide a separate short-lived `GH_PUBLISH_TOKEN` with Contents and Pull requests write access. Set `bot` to the installation's login.
+4. List every required GitHub Actions job by App ID, workflow ID, PR event and exact job name. An explicit empty array means the repository runs no draft checks. Other CI providers and ambiguous or incomplete responses cannot authorize promotion. Verify a passing draft, failed CI, replay and a blocked repair before a pilot.
+5. Schedule `npm start` from this directory, for example every five minutes using a trusted launcher that refreshes the tokens. Only one process may own the SQLite lock. Preserve the private `.state` directory across runs. Monitor nonzero exits, blocked jobs and pending deadlines.
+
+Disable scheduling and revoke App access to stop. Keep the Git objects, scan records and history private for reconciliation. Never clear history to reset retry budgets.

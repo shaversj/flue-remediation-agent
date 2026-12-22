@@ -1,0 +1,38 @@
+{
+  "repo": "example/service",
+  "branch": "main",
+  "deployment": "100",
+  "project": "200",
+  "branchId": "300",
+  "mode": "inspect",
+  "sourceApproved": false,
+  "isolatedCI": false,
+  "protectedHandoff": false,
+  "bot": "example-remediator[bot]",
+  "policyFiles": [],
+  "timeoutMinutes": 45,
+  "components": [
+    {
+      "name": "service",
+      "root": "src/",
+      "owner": "service-team",
+      "reviewer": "service-maintainer",
+      "testRoots": ["test/"],
+      "checks": {
+        "image": "node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530",
+        "build": ["node", "--check", "src/index.js"],
+        "test": ["node", "--test", "--test-reporter=tap"],
+        "expectedTests": ["# pass 1"],
+        "timeout": 60000
+      }
+    }
+  ],
+  "draftChecks": [
+    {
+      "appId": 1234,
+      "workflowId": 5678,
+      "event": "pull_request",
+      "job": "test"
+    }
+  ]
+}

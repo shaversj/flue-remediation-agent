@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+.state/
+coverage/
+*.log
+*.pem
+*.sqlite*
+.DS_Store
