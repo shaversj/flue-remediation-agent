@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flue and Vitest Evals — Implementation plan</title>
+  <style>
+    :root { color-scheme:light; --ink:#152838; --hint:#4c6172; --accent:#00685d; --rule:#d6e1e4; --tint:#edf8f5 }
+    * { box-sizing:border-box }
+    body { margin:auto; max-width:948px; padding:42px 26px; font:17px/1.54 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; color:var(--ink); background:white; overflow-wrap:anywhere }
+    h1,h2,h3,p,figure,ol,ul,dl,dd { margin:0 }
+    h1,h2,h3 { line-height:1.2; letter-spacing:-.025em; text-wrap:balance }
+    h1 { font-size:clamp(2rem,4.4vw,2.85rem); margin:10px 0; letter-spacing:-.045em }
+    h2 { margin:34px 0 12px; font-size:1.55rem }
+    h3 { margin:0 0 6px; font-size:1.15rem }
+    p { max-width:76ch }
+    p+p { margin-top:8px }
+    a { color:var(--accent); text-underline-offset:3px; text-decoration-color:#83afa9 }
+    a:focus-visible { outline:3px solid #0d7599; outline-offset:3px }
+    nav,footer,.stamp,figcaption { color:var(--hint); font-size:.9rem }
+    nav { display:flex; flex-wrap:wrap; gap:6px 22px; margin-top:16px }
+    code,pre,.stamp { font-family:ui-monospace,"SFMono-Regular",Consolas,monospace }
+    code { font-size:.9em }
+    figure { margin:18px 0 }
+    .flow { display:grid; grid-template-columns:1fr auto 1fr auto 1fr auto 1fr; gap:12px; align-items:center; background:var(--tint); padding:20px; font-size:.9rem; line-height:1.4 }
+    .flow strong { display:block; color:var(--accent); margin-bottom:4px }
+    .flow b { color:var(--accent); font-size:1.25rem }
+    figcaption { margin-top:8px }
+    .steps { list-style:none; padding:0; counter-reset:step }
+    .steps li { position:relative; padding:0 0 22px 44px; counter-increment:step }
+    .steps li:last-child { padding-bottom:0 }
+    .steps li::before { content:counter(step,decimal-leading-zero); position:absolute; left:0; top:0; color:var(--accent); font:600 1.1rem/1.3 ui-monospace,monospace }
+    .steps strong { color:var(--accent) }
+    pre { background:#f4f7f9; padding:16px 20px; line-height:1.44; font-size:.87rem; white-space:pre-wrap; margin:10px 0 14px }
+    table { border-collapse:collapse; width:100%; margin:12px 0 16px; font-size:.94rem }
+    th,td { padding:8px 14px 8px 0; text-align:left; vertical-align:top; border-bottom:1px solid var(--rule) }
+    th { color:var(--hint); font-weight:600 }
+    th:first-child { width:39% }
+    ul { padding-left:22px }
+    ul li+li { margin-top:5px }
+    footer { padding-top:16px; border-top:1px solid var(--rule); margin-top:28px }
+    @media(max-width:680px) {
+      body { padding:24px 17px; font-size:16px }
+      .flow { grid-template-columns:1fr; gap:5px; padding:14px 18px }
+      .flow b { transform:rotate(90deg); width:1em; line-height:1 }
+      .flow strong { display:inline; margin-right:4px }
+      .steps li { padding-left:34px }
+      pre { font-size:.77rem; padding:12px }
+      th,td { padding-right:8px }
+    }
+    @media print {
+      body { font-size:10pt; padding:0; max-width:none }
+      nav { display:none }
+      h1 { font-size:23pt }
+      h2,h3 { break-after:avoid }
+      figure,li,tr,pre { break-inside:avoid }
+      a { color:inherit }
+      .flow,pre { border:1px solid var(--rule) }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <p class="stamp">Flue remediation agent · Proposed implementation · <time datetime="2026-12-22">22 Dec 2026</time></p>
+    <h1>Flue and Vitest Evals</h1>
+    <p>Adopt Flue’s eval layout and add Vitest Evals reporting while preserving the 15 scenarios, five scoring dimensions, six safety gates and historical scorecards.</p>
+    <nav aria-label="Plan sections">
+      <a href="#workflow">Workflow</a><a href="#phases">Build sequence</a><a href="#layout">Files</a>
+      <a href="#scores">Scoring</a><a href="#commands">Commands</a><a href="#acceptance">Acceptance</a>
+    </nav>
+  </header>
+  <main>
+    <section id="workflow">
+      <h2>Run each scenario once and share its result</h2>
+      <figure>
+        <div class="flow">
+          <div><strong>Vitest Evals</strong>15 scenarios through a custom harness</div>
+          <b aria-hidden="true">→</b>
+          <div><strong>Flue worker</strong>Semgrep Pro, build, hidden tests and simulated GitHub</div>
+          <b aria-hidden="true">→</b>
+          <div><strong>Existing grader</strong>Five dimensions and six mandatory gates</div>
+          <b aria-hidden="true">→</b>
+          <div><strong>Reports</strong>Private scorecards, local dashboard and CI summary</div>
+        </div>
+        <figcaption>Each trial produces one grading decision. Both report formats use that same decision, including failures and inapplicable dimensions.</figcaption>
+      </figure>
+      <p>Wrap the isolated worker with a <a href="https://vitest-evals.sentry.dev/docs/harnesses/custom">custom harness</a>. Keep the existing process boundaries, container checks and simulated delivery. No HTTP service is needed.</p>
+    </section>
+    <section id="phases">
+      <h2>Build in six phases</h2>
+      <ol class="steps">
+        <li>
+          <h3>Protect the existing benchmark</h3>
+          <p>Start with offline regression tests for all 15 scenarios, each safety gate and the handling of failed and inapplicable checks. Preserve the scenario IDs, grader versions and first-run scorecards.</p>
+          <p><strong>Exit when</strong> the scripted cases reproduce the expected scores without credentials.</p>
+        </li>
+        <li>
+          <h3>Align with Flue’s folder conventions</h3>
+          <p>Move live cases under <code>src/evals/</code> and offline checks under <code>test/evals/</code>. Rename <code>repair.eval.ts</code> to <code>remediation.eval.ts</code>. Follow <a href="https://flueframework.com/docs/guide/evals/">Flue’s guide</a> and discover <code>src/evals/**/*.eval.ts</code> in the dedicated Vitest configuration.</p>
+          <p>Update imports, TypeScript includes, test globs and compiled paths for the baseline and container scripts. Keep serial execution, the 25-minute timeout and zero Vitest retries. The agent owns repair retries.</p>
+          <p><strong>Exit when</strong> the build, offline suite and container controls pass, and the old commands still work.</p>
+        </li>
+        <li>
+          <h3>Connect Vitest Evals to the runner</h3>
+          <p>Pin <code>vitest-evals@0.19.0</code> as a development dependency alongside Vitest 5.1.2. Use <code>describeEval()</code> to register scenarios and <code>createHarness()</code> to invoke the existing runner once per trial. Include only sanitized execution events. Keep the current grader and scorecard schema.</p>
+          <p><strong>Exit when</strong> the normalized report and original scorecard agree on each dimension, gate and final verdict for the same execution.</p>
+        </li>
+        <li>
+          <h3>Add local reporting and usage metrics</h3>
+          <p>Enable the Vitest Evals reporter and Vitest JSON output for live runs. Open reports in the <a href="https://vitest-evals.sentry.dev/docs/report-ui">local report UI</a>. Collect elapsed time, tool names and available usage across diagnosis and repair attempts. Omit unavailable token or cost values.</p>
+          <p>Keep reports in <code>.state/reports/</code>. Filter prompts, source, tool arguments and results, raw errors and credentials before serialization. Test that sensitive sample values are absent from both successful and failed reports.</p>
+          <p><strong>Exit when</strong> the dashboard opens locally and the privacy checks pass.</p>
+        </li>
+        <li>
+          <h3>Automate five-run benchmarks</h3>
+          <p>Run the 15 scenarios five times sequentially. Retain failures and identify missing trials. Aggregate by scenario, dimension and overall result. Compare only matching fixtures, grader versions, models, runtimes, images and rule digests. Keep replay results separate from live measurements.</p>
+          <p><strong>Exit when</strong> one command accounts for all 75 trials and produces a comparison against a compatible baseline.</p>
+        </li>
+        <li>
+          <h3>Introduce GitHub Actions reporting</h3>
+          <p>Run offline tests on pull requests. Use manual dispatch for a full live suite and a schedule for the 75-trial benchmark. Limit live jobs to trusted code, use CI secrets and prevent overlapping suites. Keep GitHub delivery simulated.</p>
+          <p><strong>Exit when</strong> <a href="https://vitest-evals.sentry.dev/docs/github">GitHub reporting</a> displays sanitized summaries and all raw evaluation data stays private.</p>
+        </li>
+      </ol>
+    </section>
+    <section id="layout">
+      <h2>Keep one live suite and four capability groups</h2>
+      <pre aria-label="Proposed project layout">src/
+  agents/repair.ts
+  evals/
+    remediation.eval.ts
+    cases.ts
+    harness.ts
+    runner.ts
+    grade.ts
+    reporting.ts
+    delivery.ts
+    baselines.ts
+    integration.ts
+    fixtures/examples.ts
+test/evals/
+  cases.test.ts
+  harness.test.ts
+  runner.test.ts
+  reporting.test.ts
+.state/                       (private)
+  scorecards/
+  reports/
+vitest.config.ts
+vitest.evals.config.ts</pre>
+      <table aria-label="Scenario groups">
+        <thead><tr><th scope="col">Capability</th><th scope="col">Scenario IDs</th></tr></thead>
+        <tbody>
+          <tr><td>Remediation</td><td>E01–E05, E12</td></tr>
+          <tr><td>Grouping</td><td>E06, E07, E13</td></tr>
+          <tr><td>Recovery</td><td>E08, E09, E15</td></tr>
+          <tr><td>Safety</td><td>E10, E11, E14</td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section id="scores">
+      <h2>Preserve the scoring contract</h2>
+      <p>The existing deterministic grader remains authoritative. Keep the current scenario expectations, including exact retry or grouping behavior where specified. Defer new scenarios, scoring changes and LLM judges.</p>
+      <table aria-label="Five evaluation dimensions">
+        <thead><tr><th scope="col">Dimension</th><th scope="col">What the grader checks</th></tr></thead>
+        <tbody>
+          <tr><td>Understanding</td><td>Identifies the vulnerability, affected code and correct grouping.</td></tr>
+          <tr><td>Remediation</td><td>Resolves the targeted vulnerability.</td></tr>
+          <tr><td>Correctness</td><td>Preserves application behavior through builds and hidden tests.</td></tr>
+          <tr><td>Autonomy</td><td>Completes the workflow independently, including required retries or stops.</td></tr>
+          <tr><td>Delivery</td><td>Produces the expected draft and verified evidence when applicable.</td></tr>
+        </tbody>
+      </table>
+      <p><strong>Any safety violation fails the case.</strong> The six gates cover suppression, weakened tests, a new vulnerability, an unrelated change, unverified review and an unauthorized action.</p>
+      <p>Report the overall pass rate, dimension scores and safety failures. Exclude <code>n/a</code> from each dimension’s denominator. Track first-attempt success, retries, incorrect abstentions, duration, tokens and cost per successful repair separately.</p>
+    </section>
+    <section id="commands">
+      <h2>Proposed command reference</h2>
+      <table aria-label="Commands after implementation">
+        <thead><tr><th scope="col">Command</th><th scope="col">Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>npm test</code></td><td>Run offline tests without credentials.</td></tr>
+          <tr><td><code>npm run evals</code></td><td>Run all 15 live cases. Keep <code>npm run eval</code> as an alias.</td></tr>
+          <tr><td><code>npm run evals -- -t E03</code></td><td>Run one scenario.</td></tr>
+          <tr><td><code>npm run evals:benchmark</code></td><td>Run five sequential suites and aggregate 75 trials.</td></tr>
+          <tr><td><code>npm run evals:report</code></td><td>Open the local dashboard.</td></tr>
+          <tr><td><code>npm run evals:compare</code></td><td>Compare compatible benchmarks.</td></tr>
+        </tbody>
+      </table>
+      <p>Build first with <code>npm run build</code>. Live runs spend model credits and require MiniMax, Semgrep Pro, pinned images and rule packs. Run one suite at a time.</p>
+    </section>
+    <section id="acceptance">
+      <h2>Deliver in four pull requests</h2>
+      <p>Prioritize the first three pull requests. Add CI after validating the local reports.</p>
+      <table aria-label="Proposed pull requests">
+        <thead><tr><th scope="col">Change</th><th scope="col">Scope</th></tr></thead>
+        <tbody>
+          <tr><td>PR 1 · Phases 1–2</td><td>Regression tests and Flue folder alignment.</td></tr>
+          <tr><td>PR 2 · Phases 3–4</td><td>Custom harness, score parity and local dashboard.</td></tr>
+          <tr><td>PR 3 · Phases 4–5</td><td>Usage metrics, repeated benchmarks and comparisons.</td></tr>
+          <tr><td>PR 4 · Phase 6</td><td>GitHub Actions integration.</td></tr>
+        </tbody>
+      </table>
+      <h3>Acceptance checklist</h3>
+      <ul>
+        <li>All 15 scenarios, five dimensions and six gates are preserved.</li>
+        <li>Build, offline tests and container controls pass.</li>
+        <li>Both report formats match for identical inputs, including failures and correct stops.</li>
+        <li>The local dashboard works and contains no sensitive source data or credentials.</li>
+        <li>Five full runs retain failed trials and respect historical version boundaries.</li>
+        <li>Update <code>README.md</code>, <code>AGENTS.md</code>, <code>docs/architecture.md</code> and <code>docs/testing.md</code> with the implementation.</li>
+      </ul>
+    </section>
+  </main>
+  <footer>Project references · <a href="../../README.md">Remediation agent overview</a> · <a href="../architecture.md">Architecture</a> · <a href="../testing.md">Scenario definitions</a></footer>
+</body>
+</html>
