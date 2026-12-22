@@ -18,6 +18,7 @@ export type Seed = {
 export type Job = Seed & {
   id: string;
   attempts: number;
+  failedHead?: string;
   failureStage?: "propose" | "validate" | "commit";
   phase:
     | "queued"

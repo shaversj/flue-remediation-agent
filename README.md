@@ -25,8 +25,8 @@ E06 passes when the worker groups five vulnerable SQLite lookups into **one simu
 ## How a finding reaches review
 
 1. **Reproduce the finding.** The worker checks the scanned commit against the default branch and confirms the rule and source location locally.
-2. **Plan the fix.** The agent inspects the affected code and its callers. It groups findings that share a cause or repair pattern and can abstain when the code is already protected.
-3. **Verify and retry.** The targeted findings must disappear without new matches. The build and tests run in isolated containers. Each issue gets up to three attempts, including failed draft CI checks.
+2. **Plan the fix.** The agent inspects the affected code and its callers. It groups findings that share a cause or repair pattern, including duplicate findings in identical sibling files. It can abstain when the code is already protected.
+3. **Verify and retry.** The targeted findings must disappear without new matches. The build and tests run in isolated containers. Retries start from the original source with scoped feedback from the previous patch. Each issue gets up to three attempts, including failed draft CI checks.
 4. **Request review.** The draft shows the rationale, changed files, rule IDs, commit and test evidence. The worker waits for required GitHub Actions checks before requesting human review.
 
 ## Connect a repository

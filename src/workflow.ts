@@ -12,7 +12,7 @@ export type Services = {
   testRoots: string[] | ((j: Job) => string[]);
   recoveryMs?: number;
   current: (j: Job) => Promise<boolean>;
-  propose: (j: Job, base: Tree) => Promise<Proposal>;
+  propose: (j: Job, base: Tree, previous?: Tree) => Promise<Proposal>;
   verify: (j: Job, files: Tree) => Promise<Verification>;
   publish: (
     j: Job,
@@ -29,6 +29,8 @@ function failed(ledger: Ledger, j: Job, problem: Verification) {
       rationale: j.rationale,
     };
   };
+  // Split jobs inherit the rejected candidate as context, never as their base.
+  j.failedHead = j.phase === "generating" ? undefined : j.head;
   j.feedback = feedback(j.targets);
   j.last = problem.reason;
   j.phase = j.attempts >= 3 ? "exhausted" : "queued";
@@ -128,7 +130,20 @@ export async function drive(ledger: Ledger, api: Services) {
           job.phase = "generating";
           save();
           generation = "propose";
-          const p = await api.propose(job, base);
+          let previous: Tree | undefined;
+          if (job.failedHead) {
+            const candidate = api.git.tree(job.failedHead);
+            previous = Object.fromEntries(
+              [...new Set(allowed)]
+                .filter(
+                  (path) =>
+                    Object.hasOwn(candidate, path) &&
+                    candidate[path] !== base[path],
+                )
+                .map((path) => [path, candidate[path]]),
+            );
+          }
+          const p = await api.propose(job, base, previous);
           generation = "validate";
           const files = edit(base, p.edits, allowed, testRoots);
           generation = "commit";

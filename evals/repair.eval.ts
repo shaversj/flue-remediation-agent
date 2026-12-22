@@ -34,6 +34,7 @@ async function evaluate(c: Scenario) {
     nodeImage,
     rules: rules.digest,
     fixtures: digest(JSON.stringify(c)),
+    ...(c.canary ? { grader: "source-and-pr-evidence-v2" } : {}),
     runtime: JSON.parse(readFileSync("package.json", "utf8")).dependencies[
       "@flue/runtime"
     ],

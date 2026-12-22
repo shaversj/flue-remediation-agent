@@ -94,3 +94,20 @@ it("rejects invalid source spans", () => {
     ),
   ).toThrow();
 });
+
+it("keeps byte coordinates for precisely identifying the unsafe operation in a single line", () => {
+  const snippet = "é; bad(1); ok()";
+  const report = {
+    ...raw,
+    results: [
+      {
+        ...result,
+        start: { line: 1, col: 5, offset: 4 },
+        end: { line: 1, col: 11, offset: 10 },
+      },
+    ],
+  };
+  const [hit] = parseReport(report, { "app.js": snippet }, ["app.js"]);
+  expect(hit.range).toEqual([4, 10]);
+  expect(JSON.stringify(hit)).not.toContain("bad(1)");
+});

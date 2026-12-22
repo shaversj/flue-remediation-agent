@@ -30,6 +30,7 @@ export type Hit = {
   line: number;
   end: number;
   signature: string;
+  range?: [number, number];
 };
 export type Target = Pick<Hit, "rule" | "path" | "line">;
 const reportPath = (path: string) => path.replace(/^\.\//, "");
@@ -62,10 +63,12 @@ export function parseReport(
     )
       throw Error("Invalid match");
     let span: string;
+    let range: Hit["range"];
     if (start.offset !== undefined && end.offset !== undefined) {
       const bytes = Buffer.from(tree[path]);
       if (start.offset >= end.offset || end.offset > bytes.length)
         throw Error("Invalid offset");
+      range = [start.offset, end.offset];
       span = bytes.toString("utf8", start.offset, end.offset);
     } else {
       const part = lines.slice(start.line - 1, end.line);
@@ -79,6 +82,7 @@ export function parseReport(
       line: r.start.line,
       end: r.end.line,
       signature: digest(JSON.stringify([path, r.check_id, span])),
+      range,
     };
   });
 }

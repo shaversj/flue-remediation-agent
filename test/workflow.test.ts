@@ -267,3 +267,28 @@ it.each([
     }
   },
 );
+
+it("gives each split retry its own previous candidate while applying changes to the clean base", async () => {
+  const { ledger, api } = setup(2);
+  const next = api.propose;
+  const observed: unknown[] = [];
+  api.propose = async (j, base, previous) => {
+    if (j.attempts === 3) observed.push([base[j.targets[0].path], previous]);
+    return next(j, base);
+  };
+  api.verify = async (j) => ({
+    ok: j.attempts === 3,
+    reason: "Regression tests failed",
+    unresolved: ["1.js"],
+  });
+  try {
+    await drive(ledger, api);
+    expect(observed).toEqual([
+      ["broken", { "0.js": "done" }],
+      ["broken", { "1.js": "done" }],
+    ]);
+    expect(ledger.jobs().map((j) => j.attempts)).toEqual([3, 3]);
+  } finally {
+    ledger.close();
+  }
+});

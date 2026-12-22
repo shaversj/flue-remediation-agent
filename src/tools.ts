@@ -12,6 +12,7 @@ export type Request = {
   testRoots: string[];
   diagnosis?: Diagnosis;
   failure?: string;
+  previous?: Record<string, string>;
   occupiedTests?: string[];
 };
 export const stopReasons = [
@@ -43,6 +44,8 @@ const reportable = new Set([
   "Missing patch rationale",
   "Missing patch coverage",
   "Unknown source",
+  "Use the validated path instead of rebuilding it from raw input",
+  "Keep SQL parameter binding when revising the query",
   "Change needs one exact anchor",
   "Invalid source change",
   "Suppression forbidden",

@@ -233,7 +233,8 @@ export async function run() {
         recoveryMs: c.timeoutMinutes * 60000,
         current,
         testRoots: (j) => component(j.component).testRoots,
-        propose: (j, base) => agent(j.component).propose(j, base),
+        propose: (j, base, previous) =>
+          agent(j.component).propose(j, base, previous),
         async verify(j, tree) {
           const base = git.tree(j.base);
           const rules = pinned(base);

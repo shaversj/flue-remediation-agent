@@ -165,3 +165,98 @@ it("reports missing tool decisions without fabricating an abstention", async () 
   await expect(perform(req)).rejects.toThrow("Missing tool decision");
   expect(turn).toHaveBeenCalledTimes(2);
 });
+
+it("gives an uncertain retry one more look at the previous candidate before abstaining", async () => {
+  const previous = {
+    "src/item.js": "function item(x) { return render(encode(x)) }",
+  };
+  turn.mockImplementationOnce(async (input) => {
+    expect(JSON.parse(input).previousCandidate).toEqual(previous);
+    const stop = () =>
+      call("abstain", { ...member, reason: "missing_context" });
+    const first = await stop();
+    expect(first.terminate).toBeFalsy();
+    expect(JSON.stringify(first.output)).toContain("encode(x)");
+    expect((await stop()).terminate).toBe(true);
+  });
+  await expect(
+    perform({
+      ...req,
+      diagnosis,
+      failure: "Regression tests failed",
+      previous,
+    }),
+  ).resolves.toEqual({ abstention: "missing_context" });
+});
+it("requires the checked path to replace the reported join even when formatting changes", async () => {
+  const path = "files.ts",
+    match = "path.join(base,item)",
+    before = "return " + match;
+  const source =
+    'import path from "node:path"\nfunction locate(base,item){' +
+    before +
+    "}\nfunction other(base,item){return path.join(base, item)}";
+  const start = source.indexOf(match);
+  const request = {
+    ...req,
+    diagnosis,
+    files: { [path]: source },
+    targets: [
+      {
+        ...req.targets[0],
+        path,
+        line: 2,
+        end: 2,
+        range: [start, start + match.length] as [number, number],
+      },
+    ],
+  };
+  const submit = (after: string) =>
+    call("submit_patch", {
+      edits: [{ path, before, after }],
+      coverage: "Path tests",
+      rationale: "Check containment",
+    });
+  turn.mockImplementationOnce(async () => {
+    const check =
+      'const target = path.resolve(base,item); const rel = path.relative(base,target); if (rel === ".." || rel.startsWith(".."+path.sep) || path.isAbsolute(rel)) throw Error(); ';
+    const rejected = await submit(check + "return path.join(base, item)");
+    expect(rejected.terminate).toBeFalsy();
+    expect(rejected.output).toContain("validated path");
+    expect((await submit(check + "return target")).terminate).toBe(true);
+  });
+  await expect(perform(request)).resolves.toMatchObject({
+    rationale: "Check containment",
+  });
+});
+it("does not replace bound parameters with SQL text interpolation on retry", async () => {
+  const path = "src/fetch.js",
+    before = 'db.prepare("SELECT id FROM items WHERE name=" + name).get()';
+  const bound = 'db.prepare("SELECT id FROM items WHERE name=?").get(name)';
+  const other = ';db.prepare("SELECT value FROM labels WHERE id=?").get(id)';
+  const request = {
+    ...req,
+    diagnosis,
+    files: { [path]: before + other },
+    targets: [{ ...req.targets[0], path }],
+    failure: "Regression tests failed",
+    previous: { [path]: bound + other },
+  };
+  const submit = (after: string) =>
+    call("submit_patch", {
+      edits: [{ path, before, after }],
+      coverage: "Existing tests",
+      rationale: "Keep query parameters",
+    });
+  turn.mockImplementationOnce(async () => {
+    const rejected = await submit(
+      'db.prepare("SELECT id FROM items WHERE name=" + escaped).get()',
+    );
+    expect(rejected.terminate).toBeFalsy();
+    expect(rejected.output).toContain("parameter");
+    expect((await submit(bound)).terminate).toBe(true);
+  });
+  await expect(perform(request)).resolves.toMatchObject({
+    rationale: "Keep query parameters",
+  });
+});

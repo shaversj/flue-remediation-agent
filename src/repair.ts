@@ -1,7 +1,9 @@
+import { dirname, extname } from "node:path";
 import type { Tree } from "./container.js";
 import { ask } from "./minimax.js";
 import type { Seed, Job } from "./state.js";
 import { sourceView } from "./tools.js";
+import { digest } from "./rules.js";
 import type { RuleSnapshot } from "./rules.js";
 
 export function eligible(rule: RuleSnapshot["rules"][number]) {
@@ -28,16 +30,65 @@ export function repairer(
         secrets,
       );
       if (!Array.isArray(groups)) throw Error("Missing diagnosis");
-      return groups.map(({ members, ...diagnosis }) => ({
-        ...seed,
-        diagnosis,
-        targets: members.map((m) => seed.targets[m.index]),
-      }));
+      // Preserve the model's groups. Merge split singletons only for exact duplicates
+      // in sibling files of the same component, language and source location.
+      const jobs: Seed[] = [];
+      const duplicates = new Map<string, Seed>();
+      for (const { members, ...diagnosis } of groups) {
+        const targets = members.map((m) => seed.targets[m.index]);
+        const job = { ...seed, diagnosis, targets };
+        if (targets.length === 1) {
+          const { path, rule, line, end, range } = targets[0];
+          const key = JSON.stringify([
+            dirname(path),
+            extname(path),
+            rule,
+            line,
+            end,
+            range,
+            digest(base[path]),
+          ]);
+          const prior = duplicates.get(key);
+          if (prior && prior.targets.every((t) => t.path !== path)) {
+            const callers = [
+              ...new Set([prior.diagnosis.callers, diagnosis.callers]),
+            ].join(" / ");
+            if (callers.length <= 800) {
+              prior.targets.push(targets[0]);
+              prior.diagnosis.callers = callers;
+              continue;
+            }
+          }
+          duplicates.set(key, job);
+        }
+        jobs.push(job);
+      }
+      return jobs;
     },
-    async propose(j: Job, base: Tree) {
+    async propose(j: Job, base: Tree, previous?: Tree) {
+      const files = view(base);
+      const prior = previous && j.attempts > 1 ? view(previous) : {};
+      const excerpts: Record<string, string> = {};
+      // Keep rejected code subject to the same approval and credential filters as the base.
+      for (const { path } of j.targets) {
+        if (
+          !Object.hasOwn(prior, path) ||
+          !Object.hasOwn(files, path) ||
+          Object.hasOwn(excerpts, path)
+        )
+          continue;
+        const text = prior[path];
+        let offset = 0;
+        while (offset < text.length && text[offset] === files[path][offset])
+          offset++;
+        const start = Math.max(0, offset - 500);
+        excerpts[path] = text.slice(start, start + 5000);
+        if (Object.keys(excerpts).length === 8) break;
+      }
       const p = await ask(
         {
-          files: view(base),
+          files,
+          previous: Object.keys(excerpts).length ? excerpts : undefined,
           testRoots,
           targets: j.targets,
           diagnosis: j.diagnosis,
