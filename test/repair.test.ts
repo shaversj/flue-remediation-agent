@@ -1,12 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
-import * as model from "../src/minimax.js";
+import { createModel } from "../src/model.js";
 import { repairer } from "../src/repair.js";
 import type { Job } from "../src/state.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
-const agent = repairer("test-key", ["hidden-value"], ["src/"], ["src/tests/"]);
+const model = createModel({
+  file: { MINIMAX_API_KEY: "test-key" },
+  env: {},
+  protectedValues: ["hidden-value"],
+});
+const agent = repairer(model, { root: "src/", testRoots: ["src/tests/"] });
 const source = "export function show(x){return render(x)}";
 const a = {
   path: "src/one.js",

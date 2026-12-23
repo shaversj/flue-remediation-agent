@@ -2,12 +2,19 @@ import { fork } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Tree } from "./container.js";
+import {
+  ModelConfigurationError,
+  providerKeys,
+  selectModel,
+} from "./providers.js";
 import { turnUsage } from "./usage.js";
 import type { Collect } from "./usage.js";
 import type { Group, Proposal, Request } from "./tools.js";
 import {
   Abstention,
   safeFailure,
+  sourceView,
   stopReasons,
   validateGroups,
   validateProposal,
@@ -54,44 +61,79 @@ export function readDecision(
   throw Error("Unexpected tool response");
 }
 
-export async function ask(
+type Environment = Record<string, string | undefined>;
+export type ModelClient = ReturnType<typeof createModel>;
+
+export function createModel({
+  file,
+  env = process.env,
+  protectedValues = [],
+}: {
+  file: Environment;
+  env?: Environment;
+  protectedValues?: string[];
+}) {
+  const selection = selectModel(env.FLUE_MODEL ?? file.FLUE_MODEL);
+  const { keyName, specifier } = selection;
+  const key = (env[keyName] ?? file[keyName])?.trim();
+  if (!key) throw new ModelConfigurationError("Missing " + keyName);
+
+  // Keep credentials in the parent closure. Filter even inactive and overridden
+  // keys, but only pass the selected credential across the process boundary.
+  const secrets = [
+    ...protectedValues,
+    ...providerKeys.flatMap((name) => [env[name]?.trim(), file[name]?.trim()]),
+  ].filter((s): s is string => !!s);
+
+  return {
+    selection,
+    source(files: Tree, roots: string[], testRoots?: string[]) {
+      return sourceView(files, roots, secrets, testRoots);
+    },
+    async ask(req: Request, collect?: Collect) {
+      const input = JSON.stringify(req);
+      if (
+        secrets.some((s) => input.includes(s)) ||
+        req.targets.some((t) => !Object.hasOwn(req.files, t.path))
+      )
+        throw Error("Missing approved model input");
+      const response = await exchange(
+        req,
+        { FLUE_MODEL: specifier, [keyName]: key },
+        collect,
+      );
+      return readDecision(response, req, secrets);
+    },
+  } as const;
+}
+
+async function exchange(
   req: Request,
-  key: string,
-  protectedValues: string[] = [],
+  credentials: NodeJS.ProcessEnv,
   collect?: Collect,
 ) {
-  const secrets = [key, ...protectedValues].filter(Boolean);
-  const input = JSON.stringify(req);
-  if (
-    !key ||
-    secrets.some((s) => input.includes(s)) ||
-    req.targets.some((t) => !Object.hasOwn(req.files, t.path))
-  )
-    throw Error("Missing approved model input");
   const cwd = mkdtempSync(join(tmpdir(), "repair-"));
   try {
+    // Vitest loads this module from src/, but the child always needs the built entry.
+    const entry = join(process.cwd(), "dist/src/agents/repair.js");
+    const child = fork(entry, [], {
+      execArgv: [],
+      cwd,
+      env: { PATH: process.env.PATH, HOME: cwd, ...credentials },
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      timeout: 180000,
+      killSignal: "SIGKILL",
+    });
     const response = await new Promise<unknown>((resolve, reject) => {
-      const child = fork(join(process.cwd(), "dist/src/agents/repair.js"), [], {
-        execArgv: [],
-        cwd,
-        env: { MINIMAX_API_KEY: key, PATH: process.env.PATH, HOME: cwd },
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        timeout: 180000,
-        killSignal: "SIGKILL",
-      });
-      const fail = () => reject(Error("Model unavailable"));
-      child.once("error", fail);
+      child.once("error", () => reject(Error("Model unavailable")));
       child.once("exit", () =>
         reject(
           Error(child.killed ? "Model timed out" : "Model process exited"),
         ),
       );
-      child.once("message", (m) => {
-        resolve(m);
-        child.kill();
-      });
+      child.once("message", resolve);
       child.send(collect ? { ...req, measure: true } : req);
-    });
+    }).finally(() => child.kill());
     if (
       collect &&
       response &&
@@ -104,7 +146,7 @@ export async function ask(
         if (parsed.success) collect(parsed.data);
       }
     }
-    return readDecision(response, req, secrets);
+    return response;
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

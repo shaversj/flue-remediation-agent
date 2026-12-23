@@ -14,7 +14,7 @@ docker pull node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1e
 docker pull semgrep/semgrep@sha256:b68f9b68483955b85042dac7b4533757779625a02dcf91e470da4c2df1b430be
 ```
 
-Keep `SEMGREP_APP_TOKEN` and `MINIMAX_API_KEY` in the ignored root `.env` with owner-only permissions. Supply `SEMGREP_API_TOKEN` separately if the Pro token lacks Web API read access. The worker accepts environment overrides. Live evaluations also accept environment overrides for the two keys. Flue uses the MiniMax-M4 model via its built-in MiniMax provider. Confirm the account region and permission to send source excerpts before using real code.
+Keep `SEMGREP_APP_TOKEN` and the [selected model’s API key](#choose-a-model) in the ignored root `.env` with owner-only permissions. Supply `SEMGREP_API_TOKEN` separately if the Pro token lacks Web API read access.
 
 ```sh
 npm run prepare:rules -- javascript typescript python java golang
@@ -23,9 +23,42 @@ npm run test:containers
 
 The authenticated registry download pins the six common packs and requested language packs in `.state/pro-rules/`. Prepare `ruby` or `php` as needed. The worker selects all matching languages from the base tree. Existing files are reused. Validate upgrades in a separate directory using `RULES_DIR`, coordinate the same rule contents with CI, and retire outstanding repairs before switching policies. Include all required additional licensed and custom policy files in the configuration. A missing pack, conflicting rule definition or digest change stops verification.
 
+## Choose a model
+
+Set `FLUE_MODEL` in the trusted worker’s `.env` for the worker, live evals and replay. Leave it unset to keep MiniMax-M4. Only the selected provider needs a key. Inspection and scripted evals need no model key.
+
+| Provider | Example `FLUE_MODEL` | API key variable |
+| --- | --- | --- |
+| MiniMax (default) | `minimax/MiniMax-M4` | `MINIMAX_API_KEY` |
+| OpenAI | `openai/gpt-5.4-mini` | `OPENAI_API_KEY` |
+| Anthropic | `anthropic/claude-sonnet-4-6` | `ANTHROPIC_API_KEY` |
+
+Environment variables override the file for both the model and its key. With the Anthropic key configured, this command tries it on one synthetic case.
+
+```sh
+FLUE_MODEL=anthropic/claude-sonnet-4-6 npm run evals -- -t E01
+```
+
+Use an exact `provider/model-id` from the pinned `@earendil-works/pi-ai` catalog for these three providers. The model must support tool calls. An unknown selection or missing key stops the run. There is no automatic fallback.
+
+**Real repositories** require one additional check. For `verify` and `publish`, set `sourceApproved` to `true` and list only providers authorized to receive that repository’s source in `.state/worker.json`. For example, a repository approved for MiniMax and OpenAI would use these fields.
+
+```json
+{
+  "sourceApproved": true,
+  "approvedProviders": ["minimax", "openai"]
+}
+```
+
+If `approvedProviders` is absent, only MiniMax is permitted. Finish outstanding repairs before changing models or the approval list. A mismatch blocks pending jobs. Rotating the API key alone keeps those jobs eligible. Synthetic evals run independently of these repository approvals.
+
 ## GitHub Actions evaluations
 
-Set up the `live-evals` environment in GitHub with deployment branches restricted to `main`. Store `SEMGREP_APP_TOKEN` and `MINIMAX_API_KEY` as environment secrets. The [workflow](../.github/workflows/evals.yml) uses a read-only checkout, no publisher credentials and GitHub-hosted runners. The live job checks the repository and branch before requesting that environment. Manual dispatch runs one suite. The weekly schedule starts five suites on Mondays at 06:17 UTC. Both spend model credits.
+Set up the `live-evals` environment in GitHub with deployment branches restricted to `main`. Store `SEMGREP_APP_TOKEN` and the API keys for the providers you intend to use as environment secrets. The scoring step receives only the selected model key and the Semgrep token.
+
+In **Run workflow**, choose a model for one run. The **configured** option and weekly schedule use the optional Actions variable `FLUE_MODEL` and default to `minimax/MiniMax-M4` when it is unset.
+
+The [workflow](../.github/workflows/evals.yml) uses a read-only checkout, no publisher credentials and GitHub-hosted runners. The live job checks the repository and branch before requesting that environment. Manual dispatch runs one suite. The weekly schedule starts five suites on Mondays at 06:17 UTC. Both spend model credits.
 
 Each fresh runner prepares the six common packs and the JavaScript pack. The digest in each scorecard identifies the actual rules used. A new registry snapshot can make two runs incompatible. Keep long-term comparisons on a trusted local machine because CI retains only aggregate job summaries.
 
@@ -40,8 +73,8 @@ Copy [worker.example.json](worker.example.json) to `.state/worker.json` and repl
 
 ## Rollout
 
-1. Run `npm start` with `inspect`. Reconcile the latest completed scan against trusted CI, including skipped IDs recorded in the private SQLite `scans` table. No source is sent to MiniMax.
-2. After approving the source boundary, set `sourceApproved` and use `verify`. The worker generates and checks local commits without GitHub writes. Inspect, verification and publishing use separate histories.
+1. Run `npm start` with `inspect`. Reconcile the latest completed scan against trusted CI, including skipped IDs recorded in the private SQLite `scans` table. No source is sent to a model.
+2. After [approving the source boundary and providers](#choose-a-model), use `verify`. The worker generates and checks local commits without GitHub writes. Inspect, verification and publishing use separate histories.
 3. Test `publish` only in an authorized test repository. Isolate push and PR workflows from secrets and write permissions, protect the base through handoff and restrict writes to the worker branch. Confirm `isolatedCI` and `protectedHandoff` only after testing those controls. Provide a separate short-lived `GH_PUBLISH_TOKEN` with Contents and Pull requests write access. Set `bot` to the installation's login.
 4. List every required GitHub Actions job by App ID, workflow ID, PR event and exact job name. An explicit empty array means the repository runs no draft checks. Other CI providers and ambiguous or incomplete responses cannot authorize promotion. Verify a passing draft, failed CI, replay and a blocked repair before a pilot.
 5. Schedule `npm start` from this directory, for example every five minutes using a trusted launcher that refreshes the tokens. Only one process may own the SQLite lock. Preserve the private `.state` directory across runs. Monitor nonzero exits, blocked jobs and pending deadlines.

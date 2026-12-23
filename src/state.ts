@@ -12,6 +12,7 @@ export type Seed = {
   base: string;
   snapshot: string;
   policy?: string;
+  model?: string;
   targets: (Hit & { id: string })[];
   diagnosis: Diagnosis;
 };

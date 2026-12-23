@@ -13,6 +13,7 @@
 
 ## Preserve safety boundaries
 
-- Keep `inspect` as the default. It sends no source to MiniMax. Both `verify` and `publish` require source approval. The worker may write to GitHub only in `publish` mode.
+- Keep `inspect` as the default. It sends no source to a model. Both `verify` and `publish` require `sourceApproved` and a provider permitted by `approvedProviders`. Configurations without a list permit MiniMax only. The worker may write to GitHub only in `publish` mode.
+- Use the same model for diagnosis, repair and retries. Keep provider credentials inside `src/model.ts` and pass only the selected key to Flue. Stop on configuration errors and never fall back to a different provider.
 - Keep credentials and run data (`.env` and `.state/`) out of Git. Only aggregate summaries belong in CI. Never upload reports, source, tool payloads or logs. Never publish during tests.
 - Stop at human review. Never approve, merge, or deploy a remediation PR.

@@ -2,7 +2,7 @@
 
 Flue Remediation Agent turns eligible Semgrep Code findings into **draft GitHub pull requests**. Each draft explains the fix and records which checks passed on the proposed commit.
 
-The TypeScript worker uses Flue and MiniMax to propose source changes. It reruns Semgrep Pro, builds the patched commit and runs the repository’s tests before opening a draft. The agent never approves or merges a PR.
+The TypeScript worker uses Flue with MiniMax (default), OpenAI or Anthropic to propose source changes. It reruns Semgrep Pro, builds the patched commit and runs the repository’s tests before opening a draft. The agent never approves or merges a PR.
 
 ## Quickstart
 
@@ -31,9 +31,9 @@ E06 passes when the worker groups five vulnerable SQLite lookups into **one simu
 
 ## Connect a repository
 
-Installation leaves scheduling and publishing disabled. Follow the [setup guide](docs/setup.md) to configure one repository using the [example configuration](docs/worker.example.json). Start in `inspect` mode.
+Installation leaves scheduling and publishing disabled. Follow the [setup guide](docs/setup.md) to configure one repository using the [example configuration](docs/worker.example.json). Start in `inspect` mode. Before using real source with OpenAI or Anthropic, add the provider to the repository’s [approved providers](docs/setup.md#choose-a-model).
 
-| Mode | What the worker does | Sends source to MiniMax | Writes to GitHub |
+| Mode | What the worker does | Sends source to the selected model | Writes to GitHub |
 | --- | --- | --- | --- |
 | `inspect` (default) | Reproduces findings locally | No | No |
 | `verify` | Generates and tests local fixes | Yes | No |
@@ -47,10 +47,11 @@ To pause automation, disable the schedule and revoke the publisher token. Preser
 
 After building, run `npm run evals -- --scripted` for a credential-free Vitest Evals report. Open it with `npm run evals:report -- --scripted`.
 
-For live runs, [set up Docker, credentials and rules](docs/setup.md#local-prerequisites) first. Live runs spend model credits and simulate GitHub delivery.
+For live runs, [set up Docker, credentials and rules](docs/setup.md#local-prerequisites) first. Live runs spend model credits and simulate GitHub delivery. Set [`FLUE_MODEL`](docs/setup.md#choose-a-model) in the worker’s `.env` or override it for one command.
 
 ```sh
-npm run evals -- -t E03    # One live scenario
+FLUE_MODEL=openai/gpt-5.4-mini npm run evals -- -t E01
+npm run evals -- -t E03    # One live scenario with the configured model
 npm run evals              # All 15, also available as npm run eval
 npm run evals:report       # Local dashboard
 npm run evals:benchmark    # Five sequential suites, 75 trials

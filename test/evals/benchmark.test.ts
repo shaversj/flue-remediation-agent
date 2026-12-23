@@ -17,7 +17,8 @@ function suite() {
       actions: [],
       commits: [],
       version: {
-        model: "one",
+        provider: "openai",
+        model: "gpt-5.4-mini",
         runtime: "2.3.1",
         nodeImage: "node",
         semgrepImage: "pro",
@@ -141,4 +142,66 @@ it("rejects incomplete or mixed-version benchmark data before opening multiple d
   bad[4][0].version!.runtime = "other";
   expect(() => validateBenchmark(summarize("live", bad))).toThrow();
   expect(() => validateBenchmark(summarize("live", [suite()]))).toThrow();
+});
+it("rejects a batch that used a different provider for one scenario in all five runs", () => {
+  const runs = five();
+  for (const run of runs)
+    Object.assign(run[1].version!, {
+      provider: "anthropic",
+      model: "claude-sonnet-4-6",
+    });
+  expect(() => validateBenchmark(summarize("live", runs))).toThrow();
+});
+it("rejects mismatched provider attribution even when all grades agree", () => {
+  const c = cases[0];
+  const card = {
+    ...grade(c, control(c, true)),
+    actions: [],
+    commits: [],
+    version: {
+      ...suite()[0].version!,
+      provider: "openai",
+      model: "gpt-5.4-mini",
+    },
+  };
+  const { id, dimensions, pass, safety } = card;
+  const output = { id, dimensions, pass, safety };
+  const metadata = { mode: "live", provider: "openai", model: "gpt-5.4-mini" };
+  const row = {
+    status: "passed",
+    meta: {
+      eval: { avgScore: 1, output },
+      harness: {
+        run: {
+          output,
+          session: { metadata },
+          timings: { totalMs: 1 },
+          usage: { totalTokens: 25 },
+        },
+      },
+    },
+  };
+  expect(matchTrial(card, row, "live").totalTokens).toBe(25);
+  expect(() => matchTrial(card, row, "live", "openai/gpt-4.1")).toThrow();
+  metadata.provider = "anthropic";
+  expect(() => matchTrial(card, row, "live")).toThrow();
+});
+it("keeps pre-provider MiniMax baselines comparable and isolates different providers", () => {
+  const old = five();
+  for (const rows of old)
+    for (const row of rows) {
+      row.version!.model = "MiniMax-M4";
+      delete row.version!.provider;
+    }
+  const current = structuredClone(old);
+  for (const rows of current)
+    for (const row of rows) row.version!.provider = "minimax";
+  expect(
+    compare(summarize("live", old), summarize("live", current)).overall,
+  ).toBe(0);
+  for (const rows of current)
+    for (const row of rows) row.version!.provider = "another";
+  expect(() =>
+    compare(summarize("live", old), summarize("live", current)),
+  ).toThrow();
 });

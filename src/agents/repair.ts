@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { init, useModel, useResponseFinish, useTool } from "@flue/runtime";
 import { start } from "@flue/runtime/node";
 import * as v from "valibot";
+import { selectModel } from "../providers.js";
 import { turnUsage } from "../usage.js";
 import type { Collect, Turn } from "../usage.js";
 import type { Request, Group, Proposal, Edit, StopReason } from "../tools.js";
@@ -20,6 +21,7 @@ const changes = v.array(
   v.object({ path: v.string(), before: v.string(), after: v.string() }),
 );
 export async function perform(req: Request, collect?: Collect) {
+  const model = selectModel(process.env.FLUE_MODEL);
   let result: Group[] | Proposal | { abstention: StopReason } | undefined;
   let rechecked = false;
   let rejection: string | undefined;
@@ -59,7 +61,7 @@ export async function perform(req: Request, collect?: Collect) {
     }
   };
   function Repair() {
-    useModel("minimax/MiniMax-M4");
+    useModel(model.specifier);
     useResponseFinish(({ response: { toolCalls, usage } }) => {
       if (!collect) return;
       const data = turnUsage.safeParse({

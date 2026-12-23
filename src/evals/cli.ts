@@ -8,6 +8,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { readEnv } from "../config.js";
+import { createModel } from "../model.js";
+import { ModelConfigurationError } from "../providers.js";
 import {
   compare,
   validateBenchmark,
@@ -76,9 +79,10 @@ function print(summary: Summary, baseline?: Summary) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
 }
 
-function runSuite(id: string) {
+function runSuite(id: string, specifier?: string) {
   const env = {
     ...process.env,
+    FLUE_MODEL: specifier,
     EVAL_RUN_ID: id,
     EVAL_SCRIPTED: mode === "scripted" ? "1" : "0",
   };
@@ -120,7 +124,7 @@ function runSuite(id: string) {
       );
       try {
         if (matches.length !== 1) throw Error();
-        rows.push(matchTrial(card, matches[0], mode));
+        rows.push(matchTrial(card, matches[0], mode, specifier));
       } catch {
         // Keep the original grade, including failures. Never compare a damaged report.
         errors.push(scenario + " report mismatch");
@@ -145,6 +149,19 @@ function run() {
     throw Error(
       "Benchmarks run the complete suite. Only --scripted is optional.",
     );
+  // Pin the same validated selection for every suite before spending credits.
+  const specifier =
+    mode === "scripted"
+      ? undefined
+      : createModel({ file: readEnv() }).selection.specifier;
+  if (specifier) {
+    console.log("Model · " + specifier);
+    if (process.env.GITHUB_STEP_SUMMARY)
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        "Model · " + specifier + "\n\n",
+      );
+  }
   mkdirSync(batches, { recursive: true, mode: 0o700 });
   const lock = new DatabaseSync(".state/reports/evals.sqlite");
   try {
@@ -164,7 +181,7 @@ function run() {
       const id = String(Date.now());
       runIds.push(id);
       console.log(mode + " suite " + i + "/" + count + " · " + id);
-      const { rows, errors } = runSuite(id);
+      const { rows, errors } = runSuite(id, specifier);
       reportErrors.push(...errors.map((e) => "Run " + i + " · " + e));
       suites.push(rows);
       if (repeat) {
@@ -264,11 +281,10 @@ try {
   } else run();
 } catch (error) {
   console.error(
-    process.env.GITHUB_ACTIONS
-      ? "Evaluation command failed"
-      : error instanceof Error
-        ? error.message
-        : "Evaluation command failed",
+    error instanceof ModelConfigurationError ||
+      (!process.env.GITHUB_ACTIONS && error instanceof Error)
+      ? error.message
+      : "Evaluation command failed",
   );
   process.exitCode = 1;
 }

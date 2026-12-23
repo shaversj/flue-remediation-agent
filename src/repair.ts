@@ -1,9 +1,8 @@
 import { dirname, extname } from "node:path";
 import type { Tree } from "./container.js";
-import { ask } from "./minimax.js";
+import type { ModelClient } from "./model.js";
 import type { Seed, Job } from "./state.js";
 import type { Collect } from "./usage.js";
-import { sourceView } from "./tools.js";
 import { digest } from "./rules.js";
 import type { RuleSnapshot } from "./rules.js";
 
@@ -16,20 +15,15 @@ export function eligible(rule: RuleSnapshot["rules"][number]) {
   );
 }
 export function repairer(
-  key: string,
-  secrets: string[],
-  roots: string[],
-  testRoots: string[],
+  model: ModelClient,
+  { root, testRoots }: { root: string; testRoots: string[] },
   collect?: Collect,
 ) {
-  const view = (base: Tree) =>
-    sourceView(base, roots, [key, ...secrets], testRoots);
+  const view = (base: Tree) => model.source(base, [root], testRoots);
   return {
     async diagnose(seed: Omit<Seed, "diagnosis">, base: Tree): Promise<Seed[]> {
-      const groups = await ask(
+      const groups = await model.ask(
         { files: view(base), testRoots, targets: seed.targets },
-        key,
-        secrets,
         collect,
       );
       if (!Array.isArray(groups)) throw Error("Missing diagnosis");
@@ -39,7 +33,12 @@ export function repairer(
       const duplicates = new Map<string, Seed>();
       for (const { members, ...diagnosis } of groups) {
         const targets = members.map((m) => seed.targets[m.index]);
-        const job = { ...seed, diagnosis, targets };
+        const job = {
+          ...seed,
+          model: model.selection.specifier,
+          diagnosis,
+          targets,
+        };
         if (targets.length === 1) {
           const { path, rule, line, end, range } = targets[0];
           const key = JSON.stringify([
@@ -88,7 +87,7 @@ export function repairer(
         excerpts[path] = text.slice(start, start + 5000);
         if (Object.keys(excerpts).length === 8) break;
       }
-      const p = await ask(
+      const p = await model.ask(
         {
           files,
           previous: Object.keys(excerpts).length ? excerpts : undefined,
@@ -103,8 +102,6 @@ export function repairer(
               ? JSON.stringify({ reason: j.last, ...j.feedback })
               : undefined,
         },
-        key,
-        secrets,
         collect,
       );
       if (Array.isArray(p)) throw Error("Missing repair");

@@ -1,6 +1,6 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { perform } from "../src/agents/repair.js";
-import { readDecision } from "../src/minimax.js";
+import { readDecision } from "../src/model.js";
 import type { Request } from "../src/tools.js";
 
 type Tool = {
@@ -11,9 +11,10 @@ type Tool = {
 };
 const tools = new Map<string, Tool>();
 const turn = vi.fn();
+const chosenModel = vi.fn();
 const finish = vi.fn();
 vi.mock("@flue/runtime", () => ({
-  useModel() {},
+  useModel: (model: string) => chosenModel(model),
   useResponseFinish: (callback: unknown) => finish(callback),
   useTool(tool: Tool) {
     tools.set(tool.name, tool);
@@ -29,6 +30,11 @@ vi.mock("@flue/runtime/node", () => ({
 beforeEach(() => {
   tools.clear();
   turn.mockReset();
+  chosenModel.mockReset();
+  vi.stubEnv("FLUE_MODEL", undefined);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 const req: Request = {
   files: { "src/item.js": "function item(x) { return render(x) }\n" },
@@ -287,4 +293,20 @@ it("keeps only tool names, phase and measured usage from the response hook", asy
       outputTokens: 5,
     },
   ]);
+});
+it.each([
+  "minimax/MiniMax-M4",
+  "openai/gpt-5.4-mini",
+  "anthropic/claude-sonnet-4-6",
+])("uses %s for both diagnosis and patch calls", async (spec) => {
+  vi.stubEnv("FLUE_MODEL", spec);
+  turn.mockImplementationOnce(async () => {
+    await call("diagnose", { groups });
+  });
+  await perform(req);
+  turn.mockImplementationOnce(async () => {
+    await call("abstain", { ...member, reason: "unsafe_change" });
+  });
+  await perform({ ...req, diagnosis });
+  expect(chosenModel.mock.calls).toEqual([[spec], [spec]]);
 });

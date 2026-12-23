@@ -123,15 +123,31 @@ export type Summary = ReturnType<typeof summarize>;
 export function validateBenchmark(s: Summary) {
   if (s.runs !== 5 || s.missing.length || s.overall.total !== 5 * cases.length)
     throw Error("Need five complete suites");
+  let selected: Version | undefined;
   for (const { id, canary } of cases) {
     const row = s.scenarios[id];
+    const version = comparableVersion(row?.version);
     if (
-      !row?.version ||
+      !version?.model ||
       row.overall.total !== 5 ||
-      (canary && !row.version.grader)
+      (canary && !version.grader)
     )
       throw Error("Incomplete or mixed version for " + id);
+    if (s.mode !== "scripted" && !version.provider)
+      throw Error("Missing provider for " + id);
+    selected ??= version;
+    if (
+      version.provider !== selected.provider ||
+      version.model !== selected.model
+    )
+      throw Error("Benchmark contains multiple models");
   }
+}
+// Only MiniMax-M4 was supported before scorecards recorded the provider.
+function comparableVersion(version?: Version) {
+  return version?.model === "MiniMax-M4" && version.provider === undefined
+    ? { ...version, provider: "minimax" }
+    : version;
 }
 export function compare(baseline: Summary, current: Summary) {
   if (baseline.mode !== current.mode)
@@ -142,7 +158,10 @@ export function compare(baseline: Summary, current: Summary) {
     const a = baseline.scenarios[id],
       b = current.scenarios[id];
     if (
-      !isDeepStrictEqual(a.version, b.version) ||
+      !isDeepStrictEqual(
+        comparableVersion(a.version),
+        comparableVersion(b.version),
+      ) ||
       dimensions.some((d) => a.dimensions[d].total !== b.dimensions[d].total)
     )
       throw Error("Incompatible or missing version for " + id);
@@ -168,6 +187,7 @@ export function compare(baseline: Summary, current: Summary) {
   };
 }
 
+type ModelIdentity = Partial<Pick<Version, "provider" | "model">>;
 export type Assertion = {
   status: string;
   meta: {
@@ -175,24 +195,39 @@ export type Assertion = {
     harness: {
       run: {
         output: Verdict;
-        session: { metadata: { mode: string } };
+        session: { metadata: { mode: string } & ModelIdentity };
         timings: { totalMs: number };
-        usage: Metrics;
+        usage: Metrics & ModelIdentity;
       };
     };
   };
 };
-export function matchTrial(card: Card, row: Assertion, mode: Mode) {
+export function matchTrial(
+  card: Card,
+  row: Assertion,
+  mode: Mode,
+  expectedModel?: string,
+) {
   const { id, pass, safety, dimensions } = card;
   const output = { id, pass, safety, dimensions };
   const {
     eval: verdict,
     harness: { run },
   } = row.meta;
+  const metadata = run.session.metadata;
+  if (
+    expectedModel &&
+    expectedModel !== card.version?.provider + "/" + card.version?.model
+  )
+    throw Error("Unexpected model in scorecard");
   if (
     !isDeepStrictEqual(output, run.output) ||
     !isDeepStrictEqual(output, verdict.output) ||
-    run.session.metadata.mode !== mode ||
+    metadata.mode !== mode ||
+    metadata.provider !== card.version?.provider ||
+    (metadata.provider && metadata.model !== card.version?.model) ||
+    (run.usage.provider && run.usage.provider !== metadata.provider) ||
+    (run.usage.model && run.usage.model !== metadata.model) ||
     verdict.avgScore !== Number(pass) ||
     row.status !== (pass ? "passed" : "failed")
   )

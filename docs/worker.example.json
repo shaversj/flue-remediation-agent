@@ -6,6 +6,7 @@
   "branchId": "300",
   "mode": "inspect",
   "sourceApproved": false,
+  "approvedProviders": ["minimax"],
   "isolatedCI": false,
   "protectedHandoff": false,
   "bot": "example-remediator[bot]",

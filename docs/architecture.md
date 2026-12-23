@@ -8,6 +8,14 @@ One scheduled process handles one approved GitHub repository. A run polls Semgre
 4. **Verification.** `src/archive.ts` creates a commit in a private bare Git repository. The worker exports its tree into fresh, network-disabled containers for Pro, build and tests. Matching uses rule, path, source span and occurrence count. Every targeted match must disappear with no new matches. The scanner alone receives the Pro token. Build and test containers have no credentials, host volumes or network.
 5. **Delivery.** `src/github.ts` journals each write, uses a branch lease and confirms both remote commit and tree. It opens or updates a draft with sanitized evidence. A trusted GitHub Actions run for the current PR and revision must satisfy every configured check. An explicit empty policy allows immediate review. A missing check waits until the saved deadline. A skipped check blocks review.
 
+## Model selection
+
+`src/providers.ts` validates `FLUE_MODEL` against the pinned MiniMax, OpenAI and Anthropic catalogs. `inspect` skips model configuration. `verify` and `publish` require source approval and a provider on the repository’s `approvedProviders` list. If the list is absent, the original MiniMax approval still applies only to MiniMax.
+
+`src/model.ts` keeps credentials private. The repair code can request filtered source and ask for a decision. The client checks inputs and proposed edits against all configured keys. Each turn runs in a fresh Flue process with a temporary home and only the selected provider’s key. `src/agents/repair.ts` uses that model for the turn. There is no cross-provider fallback.
+
+The worker records the model ID with its provider on each job. Retries and split repairs inherit it. A different selection blocks the job before another attempt. Existing jobs without this field used `minimax/MiniMax-M4`. Rotating a key leaves the job’s identity unchanged.
+
 ## Recovery
 
 `src/state.ts` takes an exclusive worker lock and journals transitions in a separate SQLite database. `src/workflow.ts` reserves an attempt before generation. Restarting verification reuses the commit. Losing a generation spends that attempt. Scans and CI polls spend none.
@@ -20,11 +28,11 @@ Each issue gets three attempts total, including failed draft CI. After two failu
 
 ## Evaluation
 
-The [15 scenarios](testing.md) exercise repair, retry and review on synthetic repositories. `src/evals/remediation.eval.ts` registers one Vitest Evals suite through `suite.ts`. Each trial passes only a scenario ID to a custom harness. The harness calls `runner.ts` once. Live runs use MiniMax and Semgrep Pro. Offline tests in `test/evals/` supply scripted responses. Both paths use the same local GitHub simulation. Only the harness injects failed checks or a deliberately faulty patch.
+The [15 scenarios](testing.md) exercise repair, retry and review on synthetic repositories. `src/evals/remediation.eval.ts` registers one Vitest Evals suite through `suite.ts`. Each trial passes only a scenario ID to a custom harness. The harness calls `runner.ts` once. Live runs use the selected Flue model and Semgrep Pro. Scorecards record the provider and model ID. Offline tests in `test/evals/` supply scripted responses. Both paths use the same local GitHub simulation. Only the harness injects failed checks or a deliberately faulty patch.
 
 `src/evals/grade.ts` makes the decision. `reporting.ts` preserves the private scorecard and projects its verdict, five dimensions and six gates into the Vitest report. An automatic judge converts the verdict to 1 or 0. It cannot compensate for failed checks. Flue's response hook sends approved tool names and numeric usage across the existing process boundary for measured runs. Prompts, source, tool payloads and raw errors stay out of reports.
 
-`src/evals/cli.ts` holds a local SQLite lock across the command. It checks each Vitest result against the corresponding scorecard before comparing runs. `benchmark.ts` aggregates completed trials and records missing slots separately. The dashboard reads only its mode under `.state/reports/evals/`, separate from worker scan records. CI exposes a summary and discards the private workspace.
+`src/evals/cli.ts` holds a local SQLite lock across the command. It checks each Vitest result against the corresponding scorecard and the model selected for the run. A benchmark must use one provider and model across all scenarios and repetitions. `benchmark.ts` aggregates completed trials and records missing slots separately. The dashboard reads only its mode under `.state/reports/evals/`, separate from worker scan records. CI exposes a summary and discards the private workspace.
 
 ## Scope
 

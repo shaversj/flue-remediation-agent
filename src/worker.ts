@@ -6,6 +6,7 @@ import { semgrepImage } from "./container.js";
 import type { Tree } from "./container.js";
 import { client, link, open, pending, reportSchema } from "./intake.js";
 import type { Scan } from "./intake.js";
+import { ModelConfigurationError } from "./providers.js";
 import { evidence, repairer } from "./repair.js";
 import { digest, policyRules, snapshot, selectPacks } from "./rules.js";
 import { scan } from "./semgrep.js";
@@ -33,13 +34,8 @@ export async function run() {
       return found;
     };
     const agent = (name: string) => {
-      const comp = component(name);
-      return repairer(
-        model,
-        [token, api, reader, writer ?? ""],
-        [comp.root],
-        comp.testRoots,
-      );
+      if (!model) throw Error("Source processing unavailable");
+      return repairer(model, component(name));
     };
     const pinned = (files: Tree) =>
       snapshot(
@@ -110,11 +106,10 @@ export async function run() {
       const report = existsSync(path)
         ? reportSchema.parse(JSON.parse(readFileSync(path, "utf8")))
         : undefined;
-      const visible = sourceView(
-        files,
-        c.components.map((x) => x.root),
-        [model, token, api, reader, writer ?? ""],
-      );
+      const roots = c.components.map((x) => x.root);
+      const visible = model
+        ? model.source(files, roots)
+        : sourceView(files, roots, [token, api, reader, writer ?? ""]);
       const buckets = new Map<string, Seed["targets"]>();
       for (const { issue: i, name } of candidates) {
         if (!Object.hasOwn(visible, i.filePath)) {
@@ -194,9 +189,12 @@ export async function run() {
       db.ingest(s.id, seeds, skipped, historical);
     }
     const current = async (j: Job) => {
+      // Jobs written before model selection always used MiniMax-M4.
+      const originalModel = j.model ?? "minimax/MiniMax-M4";
       if (
         j.repo !== c.repo ||
         policy !== j.policy ||
+        originalModel !== model?.selection.specifier ||
         j.base !== (await gh.base()) ||
         pinned(git.tree(j.base)).digest !== j.snapshot
       )
@@ -301,9 +299,11 @@ if (
 ) {
   try {
     await run();
-  } catch {
+  } catch (error) {
     console.error(
-      "Worker stopped. Check .state/worker.json, access, scan records and local prerequisites. No raw provider errors are logged.",
+      error instanceof ModelConfigurationError
+        ? error.message
+        : "Worker stopped. Check .state/worker.json, access, scan records and local prerequisites. No raw provider errors are logged.",
     );
     process.exitCode = 1;
   }

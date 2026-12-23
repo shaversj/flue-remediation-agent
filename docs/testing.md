@@ -7,14 +7,14 @@ Start with a failing case for new behavior. Keep the expected outcome and grader
 | `npm run build` | Strict TypeScript compilation |
 | `npm test` | Offline Vitest tests, including all 15 workflows with scripted responses, Git and SQLite recovery |
 | `npm run test:containers` | Container isolation probe, reference fixes and broken controls |
-| `npm run evals` or `npm run eval` | 15 live Flue, MiniMax and Semgrep Pro scenarios with simulated GitHub delivery |
+| `npm run evals` or `npm run eval` | 15 live scenarios using the selected Flue model and Semgrep Pro with simulated GitHub delivery |
 | `npm run evals -- -t E03` | One live scenario. Use `-t 'E1[1-5]'` for E11–E15 |
 | `npm run evals:benchmark` | Five sequential suites and one summary of 75 trials |
 | `npm run evals:compare` | Latest benchmark against the most recent compatible baseline |
 | `npm run evals:report` | Serve private Vitest Evals JSON on the printed loopback URL |
 | `npm run evals:baselines` | Generate private Semgrep Pro baseline scans |
 
-Build first. Live evals require the root credentials, pinned Docker images and authenticated JavaScript packs described in [setup](setup.md). They spend model credits. Run only one suite at a time. Repository code and hidden tests run in disposable containers.
+Build first. Live evals require the root credentials, pinned Docker images and authenticated JavaScript packs described in [setup](setup.md). They spend model credits. Choose the [model and matching API key](setup.md#choose-a-model) before starting. A benchmark keeps one model across all five suites. The harness records the selection even when no model call was needed. Reports with conflicting provider or model labels cannot be compared. Run only one suite at a time. Repository code and hidden tests run in disposable containers.
 
 For an offline check of the whole reporting pipeline, run `npm run evals:benchmark -- --scripted`. Run it twice to test comparison, then use `npm run evals:compare -- --scripted` and `npm run evals:report -- --scripted`. These commands use scripted responses and simulated scans. Keep these measurements separate from live agent performance.
 
@@ -56,11 +56,11 @@ The benchmark saves `.state/reports/benchmarks/<mode>/<benchmark-id>.json` after
 
 First-attempt success counts passing cases with one attempt among cases expecting a repair. Retry rounds count attempts after the first for each scenario. Incorrect abstentions count unexpected diagnosis stops or declined patches. Duration sums the measured trial times. Token counts and estimated USD costs come from Flue responses across diagnosis and repair. Per-repair averages use passing scenarios that expect a repair. Unknown values are omitted. If the provider fails during repair, earlier measured turns remain available without a misleading trial total.
 
-A benchmark automatically compares against the newest compatible local benchmark. To select two IDs, run `npm run evals:compare -- <baseline-id> <current-id>`. Deltas are changes in pass counts. Both benchmarks need five complete runs in the same mode and matching fixtures, grader versions, model, runtime, images and rule digests for each scenario. Mixed versions or damaged reports prevent comparison. Older batches without explicit mode and complete version information stay outside automatic comparisons.
+A benchmark automatically compares against the newest compatible local benchmark. To select two IDs, run `npm run evals:compare -- <baseline-id> <current-id>`. Deltas are changes in pass counts. Both benchmarks need five complete runs in the same mode and matching fixtures, grader versions, provider, model, runtime, images and rule digests for each scenario. Older MiniMax-M4 results without a provider label count as MiniMax. Mixed versions or damaged reports prevent comparison. Older batches without explicit mode and complete version information stay outside automatic comparisons.
 
 For diagnosis stops, `observed.abstention` records the model’s reason. For patch failures, use `commits[].paths`, `failureStage` and `reason` to identify the affected repair in a grouped or split run. An absent candidate means that attempt never reached verification.
 
-To reuse trusted baseline scans, run `npm run evals:baselines` and set `REPLAY_BASELINES` to the printed directory for evaluation, reporting and comparison. The harness checks the fixture, scanner and rule key. This replay mode still uses MiniMax credits and a new Pro scan for each patch. Unset the variable to return to live mode.
+To reuse trusted baseline scans, run `npm run evals:baselines` and set `REPLAY_BASELINES` to the printed directory for evaluation, reporting and comparison. The harness checks the fixture, scanner and rule key. This replay mode still uses the selected provider’s credits and a new Pro scan for each patch. Unset the variable to return to live mode.
 
 ## GitHub Actions
 

@@ -171,3 +171,31 @@ it("keeps measured diagnosis usage but withholds the trial total after an unmete
   expect(result.usage.totalTokens).toBeUndefined();
   expect(result.usage.costUsd).toBeUndefined();
 });
+
+it.each([
+  ["openai", "gpt-5.4-mini"],
+  ["anthropic", "claude-sonnet-4-6"],
+])("labels measured turns with the actual %s model", (provider, model) => {
+  const c = cases[0];
+  const card = {
+    ...grade(c, control(c, true)),
+    version: {
+      provider,
+      model,
+      semgrepImage: "scanner",
+      nodeImage: "node",
+      rules: "rules",
+      fixtures: "case",
+      runtime: "flue",
+    },
+  };
+  const result = resultFor(
+    card,
+    [{ tools: ["diagnose"], totalTokens: 15, stage: "diagnosis" }],
+    5,
+  );
+  expect(result.usage).toMatchObject({ provider, model, totalTokens: 15 });
+  const noTurns = resultFor(card, [], 5);
+  expect(noTurns.metadata).toEqual({ mode: "live", provider, model });
+  expect(noTurns.usage.totalTokens).toBeUndefined();
+});

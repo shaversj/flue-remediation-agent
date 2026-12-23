@@ -1,0 +1,165 @@
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { load } from "../src/config.js";
+import { createModel } from "../src/model.js";
+import { selectModel } from "../src/providers.js";
+
+const fork = vi.hoisted(() => vi.fn());
+vi.mock(import("node:child_process"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  fork,
+}));
+
+const keys = {
+  MINIMAX_API_KEY: "test-minimax",
+  OPENAI_API_KEY: "test-openai",
+  ANTHROPIC_API_KEY: "test-anthropic",
+  GH_PUBLISH_TOKEN: "test-github",
+};
+it.each([
+  ["minimax/MiniMax-M4", "MINIMAX_API_KEY"],
+  ["openai/gpt-5.4-mini", "OPENAI_API_KEY"],
+  ["anthropic/claude-sonnet-4-6", "ANTHROPIC_API_KEY"],
+] as const)(
+  "isolates credentials for %s and keeps other providers' keys out of source",
+  async (spec, keyName) => {
+    const selected = createModel({
+      file: { ...keys, FLUE_MODEL: spec },
+      env: {},
+      protectedValues: [keys.GH_PUBLISH_TOKEN],
+    });
+    expect(selected.selection.specifier).toBe(spec);
+    expect(JSON.stringify(selected)).not.toMatch(
+      /test-minimax|test-openai|test-anthropic/,
+    );
+    const child = new EventEmitter();
+    const send = vi.fn(() =>
+      child.emit("message", { result: { abstention: "unsafe_change" } }),
+    );
+    fork.mockReturnValueOnce(Object.assign(child, { send, kill: vi.fn() }));
+    const input = { files: { "src/ok.js": "ok" }, testRoots: [], targets: [] };
+    await expect(selected.ask(input)).rejects.toThrow("Insufficient evidence");
+    expect(send).toHaveBeenCalledWith(input);
+    const [entry, , { cwd, env }] = fork.mock.lastCall!;
+    // Vitest runs the parent from TypeScript. Node needs the compiled child.
+    expect(entry).toBe(join(process.cwd(), "dist/src/agents/repair.js"));
+    expect(env).toEqual({
+      HOME: cwd,
+      PATH: process.env.PATH,
+      FLUE_MODEL: spec,
+      [keyName]: keys[keyName],
+    });
+    expect(
+      selected.source(
+        {
+          "src/test.js": keys.MINIMAX_API_KEY,
+          "src/query.js": keys.OPENAI_API_KEY,
+          "src/render.js": keys.ANTHROPIC_API_KEY,
+          "src/tokenized.js": keys.GH_PUBLISH_TOKEN,
+          "src/ok.js": "ok",
+        },
+        ["src/"],
+      ),
+    ).toEqual({ "src/ok.js": "ok" });
+    fork.mockClear();
+    await expect(
+      selected.ask({ ...input, failure: keys.ANTHROPIC_API_KEY }),
+    ).rejects.toThrow("Missing approved model input");
+    expect(fork).not.toHaveBeenCalled();
+  },
+);
+it("stops the child and hides diagnostics if IPC fails", async () => {
+  const model = createModel({ file: keys, env: {} });
+  const child = new EventEmitter();
+  const kill = vi.fn();
+  fork.mockReturnValueOnce(
+    Object.assign(child, {
+      kill,
+      send: () => child.emit("error", Error(keys.MINIMAX_API_KEY)),
+    }),
+  );
+  await expect(
+    model.ask({ files: {}, testRoots: [], targets: [] }),
+  ).rejects.toThrow(/^Model unavailable$/);
+  expect(kill).toHaveBeenCalledOnce();
+});
+it("requires source approval and a matching key only when the worker uses a model", () => {
+  const root = process.cwd();
+  const config = JSON.parse(readFileSync("docs/worker.example.json", "utf8"));
+  // Simulate a worker configured before the provider list was introduced.
+  delete config.approvedProviders;
+  const dir = mkdtempSync(join(tmpdir(), "provider-test-"));
+  try {
+    process.chdir(dir);
+    vi.stubEnv("REMEDIATION_CONFIG", "worker.json");
+    vi.stubEnv("GH_READ_TOKEN", "test-reader");
+    vi.stubEnv("SEMGREP_APP_TOKEN", "test-scanner");
+    vi.stubEnv("FLUE_MODEL", undefined);
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    writeFileSync(
+      ".env",
+      "FLUE_MODEL=openai/gpt-5.4-mini\nMINIMAX_API_KEY=test-minimax\n",
+    );
+    writeFileSync("worker.json", JSON.stringify(config));
+    expect(load().model).toBeUndefined();
+    config.mode = "verify";
+    writeFileSync("worker.json", JSON.stringify(config));
+    expect(() => load()).toThrow("Source processing unavailable");
+    config.sourceApproved = true;
+    writeFileSync("worker.json", JSON.stringify(config));
+    vi.stubEnv("OPENAI_API_KEY", "test-openai");
+    expect(() => load()).toThrow("Model provider not approved");
+    vi.stubEnv("FLUE_MODEL", "minimax/MiniMax-M4");
+    vi.stubEnv("MINIMAX_API_KEY", "test-minimax");
+    expect(load().model?.selection.specifier).toBe("minimax/MiniMax-M4");
+    vi.stubEnv("FLUE_MODEL", undefined);
+    vi.stubEnv("OPENAI_API_KEY", undefined);
+    config.approvedProviders = ["minimax", "openai"];
+    writeFileSync("worker.json", JSON.stringify(config));
+    expect(() => load()).toThrow("Missing OPENAI_API_KEY");
+    vi.stubEnv("OPENAI_API_KEY", "test-openai");
+    expect(load().model?.selection.specifier).toBe("openai/gpt-5.4-mini");
+  } finally {
+    vi.unstubAllEnvs();
+    process.chdir(root);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+it("keeps the original default and permits an explicit process override of file settings", () => {
+  expect(createModel({ file: keys, env: {} }).selection.specifier).toBe(
+    "minimax/MiniMax-M4",
+  );
+  const selected = createModel({
+    file: { ...keys, FLUE_MODEL: "anthropic/claude-sonnet-4-6" },
+    env: { FLUE_MODEL: "openai/gpt-4.1", OPENAI_API_KEY: "runtime-key" },
+  });
+  expect(selected.selection.specifier).toBe("openai/gpt-4.1");
+  expect(
+    selected.source({ "src/a.js": "runtime-key", "src/b.js": "test-openai" }, [
+      "src/",
+    ]),
+  ).toEqual({});
+});
+it.each([
+  "",
+  "invalid",
+  "__proto__/gpt-4.1",
+  "constructor/test",
+  "openai/claude-sonnet-4-6",
+  "openai/",
+  "minimax/fake/secret",
+  "https://untrusted.example",
+])("rejects unregistered model %s", (spec) => {
+  expect(() => selectModel(spec)).toThrow("Unsupported FLUE_MODEL");
+});
+it("stops when the selected key is missing, without falling back to another provider", () => {
+  expect(() =>
+    createModel({
+      file: { MINIMAX_API_KEY: "private" },
+      env: { FLUE_MODEL: "openai/gpt-4.1" },
+    }),
+  ).toThrow("Missing OPENAI_API_KEY");
+});

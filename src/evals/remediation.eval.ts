@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
-import { parseEnv } from "node:util";
+import { readFileSync } from "node:fs";
+import { readEnv } from "../config.js";
 import { semgrepImage, nodeImage } from "../container.js";
+import { createModel } from "../model.js";
 import { repairer } from "../repair.js";
 import { digest, snapshot } from "../rules.js";
 import { scan } from "../semgrep.js";
@@ -11,20 +12,21 @@ import { blocked } from "./reporting.js";
 import { runCase } from "./runner.js";
 import { register } from "./suite.js";
 
-const env = existsSync(".env") ? parseEnv(readFileSync(".env", "utf8")) : {};
-const key = process.env.MINIMAX_API_KEY || env.MINIMAX_API_KEY;
+const env = readEnv();
 const token = process.env.SEMGREP_APP_TOKEN || env.SEMGREP_APP_TOKEN;
+const model = createModel({ file: env, protectedValues: [token ?? ""] });
 const replayDir = process.env.REPLAY_BASELINES;
 const cached = new Map<string, Hit[]>();
 register(replayDir ? "replay" : "live", async (c, dir, turns) => {
-  if (!key || !token) throw Error("Live eval credentials missing");
+  if (!token) throw Error("Live eval credentials missing");
   const files = baseFiles(c);
   const rules = snapshot(Object.keys(files), ".state/pro-rules", [
     fixtureRule(c),
   ]);
   const cacheKey = digest(JSON.stringify([semgrepImage, rules.digest, files]));
   const version = {
-    model: "MiniMax-M4",
+    provider: model.selection.provider,
+    model: model.selection.id,
     semgrepImage,
     nodeImage,
     rules: rules.digest,
@@ -50,7 +52,9 @@ register(replayDir ? "replay" : "live", async (c, dir, turns) => {
       dir,
       rules,
       before,
-      agent: repairer(key, [token], [""], [], (turn) => turns.push(turn)),
+      agent: repairer(model, { root: "", testRoots: [] }, (turn) =>
+        turns.push(turn),
+      ),
       rescan: (f) => scan(f, rules, token, Object.keys(f)),
       check: checkExample,
     });

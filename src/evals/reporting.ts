@@ -11,6 +11,7 @@ import { grade } from "./grade.js";
 
 export type Mode = "live" | "replay" | "scripted";
 export type Version = {
+  provider?: string;
   model: string;
   semgrepImage: string;
   nodeImage: string;
@@ -62,7 +63,7 @@ export function blocked(c: Scenario, error: unknown): Card {
 }
 
 export function resultFor(
-  card: Score,
+  card: Score & { version?: Version },
   turns: Turn[],
   totalMs: number,
   mode: Mode = "live",
@@ -82,6 +83,10 @@ export function resultFor(
     }
   }
   events.push({ type: "message", role: "assistant", content: output });
+  const identity =
+    mode !== "scripted" && card.version?.provider
+      ? { provider: card.version.provider, model: card.version.model }
+      : {};
   const usage: UsageSummary = {
     toolCalls: n,
     retries: Math.max(0, card.observed.attempts - 1),
@@ -92,8 +97,7 @@ export function resultFor(
     card.observed.reason,
   );
   if (mode !== "scripted" && measured.length && !lostResponse) {
-    usage.model = "MiniMax-M4";
-    usage.provider = "minimax";
+    Object.assign(usage, identity);
     for (const field of [
       "inputTokens",
       "outputTokens",
@@ -109,7 +113,7 @@ export function resultFor(
     events,
     usage,
     timings: { totalMs },
-    metadata: { mode },
+    metadata: { mode, ...identity },
     artifacts: { turns: measured },
   };
 }
