@@ -1,9 +1,11 @@
 "use agent";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { init, useModel, useTool } from "@flue/runtime";
+import { init, useModel, useResponseFinish, useTool } from "@flue/runtime";
 import { start } from "@flue/runtime/node";
 import * as v from "valibot";
+import { turnUsage } from "../usage.js";
+import type { Collect, Turn } from "../usage.js";
 import type { Request, Group, Proposal, Edit, StopReason } from "../tools.js";
 import {
   confirmsHit,
@@ -17,7 +19,7 @@ import {
 const changes = v.array(
   v.object({ path: v.string(), before: v.string(), after: v.string() }),
 );
-export async function perform(req: Request) {
+export async function perform(req: Request, collect?: Collect) {
   let result: Group[] | Proposal | { abstention: StopReason } | undefined;
   let rechecked = false;
   let rejection: string | undefined;
@@ -58,6 +60,18 @@ export async function perform(req: Request) {
   };
   function Repair() {
     useModel("minimax/MiniMax-M4");
+    useResponseFinish(({ response: { toolCalls, usage } }) => {
+      if (!collect) return;
+      const data = turnUsage.safeParse({
+        stage: diagnosis ? "repair" : "diagnosis",
+        tools: toolCalls.map((call) => call.tool),
+        inputTokens: usage.input,
+        outputTokens: usage.output,
+        totalTokens: usage.totalTokens,
+        costUsd: usage.cost?.total,
+      });
+      if (data.success) collect(data.data);
+    });
     useTool({
       name: "read_source",
       description: "Read approved source starting at a 1-based line",
@@ -262,11 +276,16 @@ export async function perform(req: Request) {
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  process.once("message", async (req: Request) => {
+  process.once("message", async (req: Request & { measure?: boolean }) => {
+    const turns: Turn[] = [];
     try {
-      process.send!({ result: await perform(req) });
+      const result = await perform(
+        req,
+        req.measure ? (turn) => turns.push(turn) : undefined,
+      );
+      process.send!({ result, turns });
     } catch (error) {
-      process.send!({ error: safeFailure(error, "Model unavailable") });
+      process.send!({ error: safeFailure(error, "Model unavailable"), turns });
     }
     process.disconnect();
   });

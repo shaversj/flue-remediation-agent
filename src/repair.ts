@@ -2,6 +2,7 @@ import { dirname, extname } from "node:path";
 import type { Tree } from "./container.js";
 import { ask } from "./minimax.js";
 import type { Seed, Job } from "./state.js";
+import type { Collect } from "./usage.js";
 import { sourceView } from "./tools.js";
 import { digest } from "./rules.js";
 import type { RuleSnapshot } from "./rules.js";
@@ -19,6 +20,7 @@ export function repairer(
   secrets: string[],
   roots: string[],
   testRoots: string[],
+  collect?: Collect,
 ) {
   const view = (base: Tree) =>
     sourceView(base, roots, [key, ...secrets], testRoots);
@@ -28,6 +30,7 @@ export function repairer(
         { files: view(base), testRoots, targets: seed.targets },
         key,
         secrets,
+        collect,
       );
       if (!Array.isArray(groups)) throw Error("Missing diagnosis");
       // Preserve the model's groups. Merge split singletons only for exact duplicates
@@ -102,6 +105,7 @@ export function repairer(
         },
         key,
         secrets,
+        collect,
       );
       if (Array.isArray(p)) throw Error("Missing repair");
       return p;

@@ -2,6 +2,8 @@ import { fork } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnUsage } from "./usage.js";
+import type { Collect } from "./usage.js";
 import type { Group, Proposal, Request } from "./tools.js";
 import {
   Abstention,
@@ -56,6 +58,7 @@ export async function ask(
   req: Request,
   key: string,
   protectedValues: string[] = [],
+  collect?: Collect,
 ) {
   const secrets = [key, ...protectedValues].filter(Boolean);
   const input = JSON.stringify(req);
@@ -87,8 +90,20 @@ export async function ask(
         resolve(m);
         child.kill();
       });
-      child.send(req);
+      child.send(collect ? { ...req, measure: true } : req);
     });
+    if (
+      collect &&
+      response &&
+      typeof response === "object" &&
+      "turns" in response &&
+      Array.isArray(response.turns)
+    ) {
+      for (const turn of response.turns) {
+        const parsed = turnUsage.safeParse(turn);
+        if (parsed.success) collect(parsed.data);
+      }
+    }
     return readDecision(response, req, secrets);
   } finally {
     rmSync(cwd, { recursive: true, force: true });

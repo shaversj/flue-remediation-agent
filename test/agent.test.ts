@@ -11,8 +11,10 @@ type Tool = {
 };
 const tools = new Map<string, Tool>();
 const turn = vi.fn();
+const finish = vi.fn();
 vi.mock("@flue/runtime", () => ({
   useModel() {},
+  useResponseFinish: (callback: unknown) => finish(callback),
   useTool(tool: Tool) {
     tools.set(tool.name, tool);
   },
@@ -259,4 +261,30 @@ it("does not replace bound parameters with SQL text interpolation on retry", asy
   await expect(perform(request)).resolves.toMatchObject({
     rationale: "Keep query parameters",
   });
+});
+it("keeps only tool names, phase and measured usage from the response hook", async () => {
+  const turns: unknown[] = [];
+  turn.mockImplementationOnce(async () => {
+    await call("diagnose", { groups });
+    finish.mock.lastCall![0]({
+      response: {
+        toolCalls: [
+          { tool: "diagnose", arguments: "private" },
+          { tool: "private" },
+        ],
+        usage: { totalTokens: 15, input: 10, output: 5, cost: { total: 0 } },
+        text: "private",
+      },
+    });
+  });
+  await perform(req, turns.push.bind(turns));
+  expect(turns).toEqual([
+    {
+      stage: "diagnosis",
+      tools: ["diagnose"],
+      totalTokens: 15,
+      inputTokens: 10,
+      outputTokens: 5,
+    },
+  ]);
 });

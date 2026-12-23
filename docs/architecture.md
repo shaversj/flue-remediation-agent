@@ -20,7 +20,11 @@ Each issue gets three attempts total, including failed draft CI. After two failu
 
 ## Evaluation
 
-The [15 scenarios](testing.md) use `evals/runner.ts` to exercise the worker’s repair, retry and review workflow on synthetic repositories. Offline tests supply scripted responses. Live evals use MiniMax and Semgrep Pro. Both use a local GitHub simulation. Only the harness can inject failed checks or a deliberately faulty first patch.
+The [15 scenarios](testing.md) exercise repair, retry and review on synthetic repositories. `src/evals/remediation.eval.ts` registers one Vitest Evals suite through `suite.ts`. Each trial passes only a scenario ID to a custom harness. The harness calls `runner.ts` once. Live runs use MiniMax and Semgrep Pro. Offline tests in `test/evals/` supply scripted responses. Both paths use the same local GitHub simulation. Only the harness injects failed checks or a deliberately faulty patch.
+
+`src/evals/grade.ts` makes the decision. `reporting.ts` preserves the private scorecard and projects its verdict, five dimensions and six gates into the Vitest report. An automatic judge converts the verdict to 1 or 0. It cannot compensate for failed checks. Flue's response hook sends approved tool names and numeric usage across the existing process boundary for measured runs. Prompts, source, tool payloads and raw errors stay out of reports.
+
+`src/evals/cli.ts` holds a local SQLite lock across the command. It checks each Vitest result against the corresponding scorecard before comparing runs. `benchmark.ts` aggregates completed trials and records missing slots separately. The dashboard reads only its mode under `.state/reports/evals/`, separate from worker scan records. CI exposes a summary and discards the private workspace.
 
 ## Scope
 

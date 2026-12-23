@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { container, nodeImage } from "../src/container.js";
-import type { Tree } from "../src/container.js";
+import { container, nodeImage } from "../container.js";
+import type { Tree } from "../container.js";
 import { query } from "./fixtures/examples.js";
 import type { Example } from "./fixtures/examples.js";
 import { baseFiles } from "./cases.js";

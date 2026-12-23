@@ -1,0 +1,73 @@
+name: Remediation evaluations
+
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm test
+
+  live:
+    if: >-
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
+      github.repository == 'shaversj/flue-remediation-agent' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: live-evals
+    timeout-minutes: 350
+    concurrency:
+      group: live-remediation-evals
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.14.0
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Pull the pinned scanner and test images
+        run: |
+          node --input-type=module <<'NODE'
+          import {execFileSync} from 'node:child_process';
+          import {semgrepImage, nodeImage} from './dist/src/container.js';
+          for (const image of [semgrepImage, nodeImage]) execFileSync('docker', ['pull', image]);
+          NODE
+      - name: Prepare authenticated rules
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+        run: |
+          test -n "$SEMGREP_APP_TOKEN"
+          npm run prepare:rules -- javascript >/dev/null 2>&1
+      - name: Score synthetic repairs with simulated delivery
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+        run: |
+          test -n "$MINIMAX_API_KEY"
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            npm run evals:benchmark
+          else
+            npm run evals
+          fi

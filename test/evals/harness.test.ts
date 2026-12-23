@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
-import { cases } from "./cases.js";
-import { grade, control, gates } from "./grade.js";
+import { cases } from "../../src/evals/cases.js";
+import { grade, control, gates } from "../../src/evals/grade.js";
 for (const c of cases)
   it(
     c.id + " accepts the expected outcome and rejects the negative control",

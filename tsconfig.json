@@ -11,5 +11,5 @@
     "noEmitOnError": true,
     "types": ["node"]
   },
-  "include": ["src", "evals", "test", "vitest*.ts"]
+  "include": ["src", "test", "vitest*.ts"]
 }

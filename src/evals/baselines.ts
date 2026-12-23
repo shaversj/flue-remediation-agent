@@ -1,10 +1,13 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { parseEnv } from "node:util";
-import { scan } from "../src/semgrep.js";
-import { digest, snapshot } from "../src/rules.js";
-import { semgrepImage } from "../src/container.js";
+import { scan } from "../semgrep.js";
+import { digest, snapshot } from "../rules.js";
+import { semgrepImage } from "../container.js";
 import { cases, baseFiles, fixtureRule } from "./cases.js";
-const token = parseEnv(readFileSync(".env", "utf8")).SEMGREP_APP_TOKEN!;
+const token =
+  process.env.SEMGREP_APP_TOKEN ||
+  parseEnv(readFileSync(".env", "utf8")).SEMGREP_APP_TOKEN;
+if (!token) throw Error("Missing SEMGREP_APP_TOKEN");
 const dir = ".state/evals/" + Date.now();
 mkdirSync(dir, { recursive: true, mode: 0o700 });
 console.log(dir);

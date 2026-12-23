@@ -1,8 +1,8 @@
-import type { Archive } from "../src/archive.js";
-import type { Config } from "../src/config.js";
-import { github } from "../src/github.js";
-import type { Request } from "../src/github.js";
-import type { Job } from "../src/state.js";
+import type { Archive } from "../archive.js";
+import type { Config } from "../config.js";
+import { github } from "../github.js";
+import type { Request } from "../github.js";
+import type { Job } from "../state.js";
 import type { Gate } from "./grade.js";
 
 export async function simulateDraft(

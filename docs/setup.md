@@ -14,7 +14,7 @@ docker pull node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1e
 docker pull semgrep/semgrep@sha256:b68f9b68483955b85042dac7b4533757779625a02dcf91e470da4c2df1b430be
 ```
 
-Keep `SEMGREP_APP_TOKEN` and `MINIMAX_API_KEY` in the ignored root `.env` with owner-only permissions. Supply `SEMGREP_API_TOKEN` separately if the Pro token lacks Web API read access. The worker accepts environment overrides. The live eval reads the two keys from the root file. Flue uses the MiniMax-M4 model via its built-in MiniMax provider. Confirm the account region and permission to send source excerpts before using real code.
+Keep `SEMGREP_APP_TOKEN` and `MINIMAX_API_KEY` in the ignored root `.env` with owner-only permissions. Supply `SEMGREP_API_TOKEN` separately if the Pro token lacks Web API read access. The worker accepts environment overrides. Live evaluations also accept environment overrides for the two keys. Flue uses the MiniMax-M4 model via its built-in MiniMax provider. Confirm the account region and permission to send source excerpts before using real code.
 
 ```sh
 npm run prepare:rules -- javascript typescript python java golang
@@ -22,6 +22,12 @@ npm run test:containers
 ```
 
 The authenticated registry download pins the six common packs and requested language packs in `.state/pro-rules/`. Prepare `ruby` or `php` as needed. The worker selects all matching languages from the base tree. Existing files are reused. Validate upgrades in a separate directory using `RULES_DIR`, coordinate the same rule contents with CI, and retire outstanding repairs before switching policies. Include all required additional licensed and custom policy files in the configuration. A missing pack, conflicting rule definition or digest change stops verification.
+
+## GitHub Actions evaluations
+
+Set up the `live-evals` environment in GitHub with deployment branches restricted to `main`. Store `SEMGREP_APP_TOKEN` and `MINIMAX_API_KEY` as environment secrets. The [workflow](../.github/workflows/evals.yml) uses a read-only checkout, no publisher credentials and GitHub-hosted runners. The live job checks the repository and branch before requesting that environment. Manual dispatch runs one suite. The weekly schedule starts five suites on Mondays at 06:17 UTC. Both spend model credits.
+
+Each fresh runner prepares the six common packs and the JavaScript pack. The digest in each scorecard identifies the actual rules used. A new registry snapshot can make two runs incompatible. Keep long-term comparisons on a trusted local machine because CI retains only aggregate job summaries.
 
 ## Onboard one repository
 

@@ -8,10 +8,11 @@
 ## Verify changes
 
 - Start behavior changes with a failing test. Run `npm run build` and `npm test` after changes.
-- Keep offline tests credential-free. Live evals (`npm run eval`) use model credits and simulate GitHub delivery. Run one suite at a time.
+- Keep offline checks in `test/evals/` credential-free. Use `npm run evals:benchmark -- --scripted` to verify reporting without paid calls. Live evals (`npm run evals` or `npm run eval`) use credits. Run one suite at a time and simulate GitHub delivery.
+- Keep live scenarios in `src/evals/`. Use the existing grader once per trial. Preserve first scorecards, version changed graders and keep scripted, replay and live results separate. Follow [testing](docs/testing.md) for comparisons and CI reporting.
 
 ## Preserve safety boundaries
 
 - Keep `inspect` as the default. It sends no source to MiniMax. Both `verify` and `publish` require source approval. The worker may write to GitHub only in `publish` mode.
-- Keep credentials and run data (`.env` and `.state/`) out of Git. Never publish during tests.
+- Keep credentials and run data (`.env` and `.state/`) out of Git. Only aggregate summaries belong in CI. Never upload reports, source, tool payloads or logs. Never publish during tests.
 - Stop at human review. Never approve, merge, or deploy a remediation PR.

@@ -17,7 +17,7 @@ npm test
 The tests replay all 15 scenarios offline with scripted responses. They require no Docker, API keys or target repository. You can also run the grouping example on its own.
 
 ```sh
-npm test -- evals/runner.test.ts -t E06
+npm test -- test/evals/runner.test.ts -t E06
 ```
 
 E06 passes when the worker groups five vulnerable SQLite lookups into **one simulated draft** and requests review once.
@@ -45,6 +45,18 @@ To pause automation, disable the schedule and revoke the publisher token. Preser
 
 ## Evaluate the agent
 
-After [setting up Docker, credentials and rules](docs/setup.md#local-prerequisites), run `npm run eval` to test the 15 scenarios with live MiniMax and Semgrep Pro. This consumes model credits and simulates GitHub delivery. Local scorecards in `.state/scorecards/` cover understanding, remediation, correctness, autonomy and delivery.
+After building, run `npm run evals -- --scripted` for a credential-free Vitest Evals report. Open it with `npm run evals:report -- --scripted`.
+
+For live runs, [set up Docker, credentials and rules](docs/setup.md#local-prerequisites) first. Live runs spend model credits and simulate GitHub delivery.
+
+```sh
+npm run evals -- -t E03    # One live scenario
+npm run evals              # All 15, also available as npm run eval
+npm run evals:report       # Local dashboard
+npm run evals:benchmark    # Five sequential suites, 75 trials
+npm run evals:compare      # Latest benchmark and a compatible baseline
+```
+
+The dashboard and private scorecards share one grading decision per trial. Keep `.state/` local. GitHub Actions runs offline checks on PRs and limits live evaluations to trusted `main` runs.
 
 See the [scenario list and scoring guide](docs/testing.md) or explore the [architecture and trust boundaries](docs/architecture.md).

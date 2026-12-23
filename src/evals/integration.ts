@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { container, nodeImage, executables } from "../src/container.js";
+import { container, nodeImage, executables } from "../container.js";
 import { cases } from "./cases.js";
 import { controls } from "./harness.js";
 const result = await container(

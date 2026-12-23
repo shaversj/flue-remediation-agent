@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
-    include: ["test/**/*.test.ts", "evals/**/*.test.ts"],
+    include: ["test/**/*.test.ts"],
     setupFiles: ["./test/offline.ts"],
     testTimeout: 20000,
   },

@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { baseFiles, cases, fixtureRule, validateCase } from "./cases.js";
+import {
+  baseFiles,
+  cases,
+  fixtureRule,
+  validateCase,
+} from "../../src/evals/cases.js";
 it("freezes fifteen isolated scenarios including grouped, independent, retry and stop cases", () => {
   expect(cases.map((c) => c.id)).toEqual(
     Array.from({ length: 15 }, (_, i) => "E" + String(i + 1).padStart(2, "0")),

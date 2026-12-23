@@ -9,10 +9,15 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "eval": "vitest run --config vitest.evals.config.ts",
+    "eval": "node dist/src/evals/cli.js run",
     "start": "node dist/src/worker.js",
     "prepare:rules": "node dist/src/rules.js",
-    "test:containers": "node dist/evals/integration.js"
+    "test:containers": "node dist/src/evals/integration.js",
+    "evals": "node dist/src/evals/cli.js run",
+    "evals:benchmark": "node dist/src/evals/cli.js benchmark",
+    "evals:compare": "node dist/src/evals/cli.js compare",
+    "evals:report": "node dist/src/evals/cli.js report",
+    "evals:baselines": "node dist/src/evals/baselines.js"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.11.0",
@@ -27,6 +32,7 @@
     "@types/tar-stream": "3.1.5",
     "prettier": "3.10.3",
     "typescript": "5.9.3",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "vitest-evals": "0.19.0"
   }
 }
