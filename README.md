@@ -47,7 +47,7 @@ To pause automation, disable the schedule and revoke the publisher token. Preser
 
 After building, run `npm run evals -- --scripted` for a credential-free Vitest Evals report. Open it with `npm run evals:report -- --scripted`.
 
-For live runs, [set up Docker, credentials and rules](docs/setup.md#local-prerequisites) first. Live runs spend model credits and simulate GitHub delivery. Set [`FLUE_MODEL`](docs/setup.md#choose-a-model) in the worker’s `.env` or override it for one command.
+For live runs, [set up Docker, credentials and rules](docs/setup.md#local-prerequisites) first. Live runs spend model credits and simulate GitHub delivery. Choose a [catalog model](docs/setup.md#choose-a-model) with `FLUE_MODEL` in the worker’s `.env` or override it for one command. Blank settings are ignored. The default is `minimax/MiniMax-M4`.
 
 ```sh
 FLUE_MODEL=openai/gpt-5.4-mini npm run evals -- -t E01

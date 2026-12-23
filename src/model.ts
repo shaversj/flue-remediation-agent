@@ -73,7 +73,7 @@ export function createModel({
   env?: Environment;
   protectedValues?: string[];
 }) {
-  const selection = selectModel(env.FLUE_MODEL ?? file.FLUE_MODEL);
+  const selection = selectModel(env.FLUE_MODEL, file.FLUE_MODEL);
   const { keyName, specifier } = selection;
   const key = (env[keyName] ?? file[keyName])?.trim();
   if (!key) throw new ModelConfigurationError("Missing " + keyName);

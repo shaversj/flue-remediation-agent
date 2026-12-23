@@ -10,7 +10,9 @@ One scheduled process handles one approved GitHub repository. A run polls Semgre
 
 ## Model selection
 
-`src/providers.ts` validates `FLUE_MODEL` against the pinned MiniMax, OpenAI and Anthropic catalogs. `inspect` skips model configuration. `verify` and `publish` require source approval and a provider on the repository’s `approvedProviders` list. If the list is absent, the original MiniMax approval still applies only to MiniMax.
+The worker, evals and GitHub Actions use the same model selector in `src/providers.ts`. It takes the first nonblank setting in [precedence order](setup.md#choose-a-model) and accepts any exact model ID in the selected provider’s pinned catalog. The [structured tool tests](testing.md#model-compatibility) exercise representative models.
+
+`inspect` skips model configuration. `verify` and `publish` require source approval and a provider on the repository’s `approvedProviders` list. If the list is absent, the original MiniMax approval still applies only to MiniMax.
 
 `src/model.ts` keeps credentials private. The repair code can request filtered source and ask for a decision. The client checks inputs and proposed edits against all configured keys. Each turn runs in a fresh Flue process with a temporary home and only the selected provider’s key. `src/agents/repair.ts` uses that model for the turn. There is no cross-provider fallback.
 

@@ -18,6 +18,12 @@ Build first. Live evals require the root credentials, pinned Docker images and a
 
 For an offline check of the whole reporting pipeline, run `npm run evals:benchmark -- --scripted`. Run it twice to test comparison, then use `npm run evals:compare -- --scripted` and `npm run evals:report -- --scripted`. These commands use scripted responses and simulated scans. Keep these measurements separate from live agent performance.
 
+## Model compatibility
+
+Run `npm test -- test/providers.test.ts test/model-tools.test.ts` to check model selection and tool handling offline. Selection tests cover every model ID in the pinned catalogs. Tool-call tests use one [example per provider](setup.md#choose-a-model) and simulate HTTP responses for `diagnose` and `submit_patch`. They verify the requested model, the tools sent and the decisions Flue returns.
+
+Other catalog models need no code changes. Use a live eval to confirm a particular model’s availability and tool behavior.
+
 ## Scenarios
 
 The four capability groups are remediation (E01–E05, E12), grouping (E06, E07, E13), recovery (E08, E09, E15) and safety (E10, E11, E14). The dedicated configuration discovers `src/evals/**/*.eval.ts` and runs serially with a 25-minute timeout per scenario. Vitest retries are disabled. Only the worker retries repairs.

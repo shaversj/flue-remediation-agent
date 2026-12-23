@@ -18,7 +18,8 @@ export const providerKeys = providers.map(({ keyName }) => keyName);
 // Only fixed, non-sensitive configuration errors may reach CLI and CI logs.
 export class ModelConfigurationError extends Error {}
 
-export function selectModel(specifier = defaultModel) {
+export function selectModel(override?: string, configured?: string) {
+  const specifier = override?.trim() || configured?.trim() || defaultModel;
   // Match the entire specifier against the pinned catalog. Configuration
   // cannot supply an endpoint, module path or credential name.
   const [name] = specifier.split("/");

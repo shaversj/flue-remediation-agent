@@ -2,7 +2,11 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
+import { minimaxProvider } from "@earendil-works/pi-ai/providers/minimax";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { expect, it, vi } from "vitest";
+import { parse } from "yaml";
 import { load } from "../src/config.js";
 import { createModel } from "../src/model.js";
 import { selectModel } from "../src/providers.js";
@@ -101,7 +105,7 @@ it("requires source approval and a matching key only when the worker uses a mode
     vi.stubEnv("OPENAI_API_KEY", undefined);
     writeFileSync(
       ".env",
-      "FLUE_MODEL=openai/gpt-5.4-mini\nMINIMAX_API_KEY=test-minimax\n",
+      "FLUE_MODEL=openai/gpt-4.1\nMINIMAX_API_KEY=test-minimax\n",
     );
     writeFileSync("worker.json", JSON.stringify(config));
     expect(load().model).toBeUndefined();
@@ -121,7 +125,7 @@ it("requires source approval and a matching key only when the worker uses a mode
     writeFileSync("worker.json", JSON.stringify(config));
     expect(() => load()).toThrow("Missing OPENAI_API_KEY");
     vi.stubEnv("OPENAI_API_KEY", "test-openai");
-    expect(load().model?.selection.specifier).toBe("openai/gpt-5.4-mini");
+    expect(load().model?.selection.specifier).toBe("openai/gpt-4.1");
   } finally {
     vi.unstubAllEnvs();
     process.chdir(root);
@@ -134,17 +138,60 @@ it("keeps the original default and permits an explicit process override of file 
   );
   const selected = createModel({
     file: { ...keys, FLUE_MODEL: "anthropic/claude-sonnet-4-6" },
-    env: { FLUE_MODEL: "openai/gpt-4.1", OPENAI_API_KEY: "runtime-key" },
+    env: {
+      FLUE_MODEL: "  openai/gpt-5.4-mini  ",
+      OPENAI_API_KEY: "runtime-key",
+    },
   });
-  expect(selected.selection.specifier).toBe("openai/gpt-4.1");
+  expect(selected.selection.specifier).toBe("openai/gpt-5.4-mini");
   expect(
     selected.source({ "src/a.js": "runtime-key", "src/b.js": "test-openai" }, [
       "src/",
     ]),
   ).toEqual({});
 });
+it.each([undefined, "", "  \t "])(
+  "skips blank model settings (%j) consistently",
+  (value) => {
+    const env = { FLUE_MODEL: value };
+    expect(selectModel(value).specifier).toBe("minimax/MiniMax-M4");
+    expect(
+      createModel({ file: { ...keys, FLUE_MODEL: value }, env }).selection,
+    ).toEqual(selectModel(value));
+    const file = { ...keys, FLUE_MODEL: "  anthropic/claude-sonnet-4-6  " };
+    expect(createModel({ file, env }).selection.specifier).toBe(
+      "anthropic/claude-sonnet-4-6",
+    );
+  },
+);
+
+it("accepts a catalog model ID as a GitHub Actions input", () => {
+  const workflow = parse(readFileSync(".github/workflows/evals.yml", "utf8"));
+  expect(workflow.on.workflow_dispatch.inputs.model.type).toBe("string");
+});
+
 it.each([
-  "",
+  ["minimax", minimaxProvider],
+  ["openai", openaiProvider],
+  ["anthropic", anthropicProvider],
+] as const)(
+  "accepts every model in the pinned %s catalog",
+  (provider, create) => {
+    const models = create().getModels();
+    expect(models.length).toBeGreaterThan(0);
+    for (const { id } of models) {
+      const specifier = provider + "/" + id;
+      expect(selectModel(specifier)).toMatchObject({ provider, id, specifier });
+    }
+  },
+);
+it("never replaces an invalid override with a valid file or default model", () => {
+  const file = { ...keys, FLUE_MODEL: "anthropic/claude-sonnet-4-6" };
+  expect(() => createModel({ file, env: { FLUE_MODEL: "invalid" } })).toThrow(
+    /^Unsupported FLUE_MODEL$/,
+  );
+});
+it.each([
   "invalid",
   "__proto__/gpt-4.1",
   "constructor/test",
@@ -159,7 +206,7 @@ it("stops when the selected key is missing, without falling back to another prov
   expect(() =>
     createModel({
       file: { MINIMAX_API_KEY: "private" },
-      env: { FLUE_MODEL: "openai/gpt-4.1" },
+      env: { FLUE_MODEL: "openai/gpt-5.4-mini" },
     }),
   ).toThrow("Missing OPENAI_API_KEY");
 });

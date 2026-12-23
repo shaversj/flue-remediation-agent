@@ -25,7 +25,7 @@ The authenticated registry download pins the six common packs and requested lang
 
 ## Choose a model
 
-Set `FLUE_MODEL` in the trusted worker’s `.env` for the worker, live evals and replay. Leave it unset to keep MiniMax-M4. Only the selected provider needs a key. Inspection and scripted evals need no model key.
+The worker, live evals and replay use the first nonblank `FLUE_MODEL` from the process environment, then the trusted worker’s `.env` file. They trim surrounding whitespace and default to `minimax/MiniMax-M4` when both are blank or unset. Only the selected provider needs a key. Inspection and scripted evals need no model key.
 
 | Provider | Example `FLUE_MODEL` | API key variable |
 | --- | --- | --- |
@@ -33,13 +33,13 @@ Set `FLUE_MODEL` in the trusted worker’s `.env` for the worker, live evals and
 | OpenAI | `openai/gpt-5.4-mini` | `OPENAI_API_KEY` |
 | Anthropic | `anthropic/claude-sonnet-4-6` | `ANTHROPIC_API_KEY` |
 
-Environment variables override the file for both the model and its key. With the Anthropic key configured, this command tries it on one synthetic case.
+An explicit API key in the environment overrides the file. A blank key for the selected provider stops the run. With the Anthropic key configured, this command tries it on one synthetic case.
 
 ```sh
 FLUE_MODEL=anthropic/claude-sonnet-4-6 npm run evals -- -t E01
 ```
 
-Use an exact `provider/model-id` from the pinned `@earendil-works/pi-ai` catalog for these three providers. The model must support tool calls. An unknown selection or missing key stops the run. There is no automatic fallback.
+Use any exact `provider/model-id` from the pinned `@earendil-works/pi-ai` catalog for MiniMax, OpenAI or Anthropic. The examples above have [offline tool-call coverage](testing.md#model-compatibility). Choose a model that supports structured tool calls. An unknown ID or missing key stops the run before sending source. There is no automatic fallback.
 
 **Real repositories** require one additional check. For `verify` and `publish`, set `sourceApproved` to `true` and list only providers authorized to receive that repository’s source in `.state/worker.json`. For example, a repository approved for MiniMax and OpenAI would use these fields.
 
@@ -56,7 +56,7 @@ If `approvedProviders` is absent, only MiniMax is permitted. Finish outstanding 
 
 Set up the `live-evals` environment in GitHub with deployment branches restricted to `main`. Store `SEMGREP_APP_TOKEN` and the API keys for the providers you intend to use as environment secrets. The scoring step receives only the selected model key and the Semgrep token.
 
-In **Run workflow**, choose a model for one run. The **configured** option and weekly schedule use the optional Actions variable `FLUE_MODEL` and default to `minimax/MiniMax-M4` when it is unset.
+In **Run workflow**, enter a catalog ID such as `openai/gpt-4.1` to override the Actions variable `FLUE_MODEL` for one run. Leave the field blank or enter `configured` to use the variable. The weekly schedule also uses that variable. A blank or unset variable selects the same MiniMax default as the worker.
 
 The [workflow](../.github/workflows/evals.yml) uses a read-only checkout, no publisher credentials and GitHub-hosted runners. The live job checks the repository and branch before requesting that environment. Manual dispatch runs one suite. The weekly schedule starts five suites on Mondays at 06:17 UTC. Both spend model credits.
 
