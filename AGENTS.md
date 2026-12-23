@@ -1,4 +1,4 @@
-# Flue Remediation Agent
+# Semgrep Remediation Agent
 
 ## Keep documentation current
 

@@ -1,6 +1,6 @@
-# Flue Remediation Agent
+# Semgrep Remediation Agent
 
-Flue Remediation Agent turns eligible Semgrep Code findings into **draft GitHub pull requests**. Each draft explains the fix and records which checks passed on the proposed commit.
+Semgrep Remediation Agent turns eligible Semgrep Code findings into **draft GitHub pull requests**. Each draft explains the fix and records which checks passed on the proposed commit.
 
 The TypeScript worker uses Flue with MiniMax (default), OpenAI or Anthropic to propose source changes. It reruns Semgrep Pro, builds the patched commit and runs the repository’s tests before opening a draft. The agent never approves or merges a PR.
 

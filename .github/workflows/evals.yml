@@ -34,7 +34,7 @@ jobs:
   live:
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
-      github.repository == 'shaversj/flue-remediation-agent' &&
+      github.repository == 'shaversj/semgrep-remediation-agent' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: live-evals
