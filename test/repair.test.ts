@@ -79,7 +79,8 @@ it("limits previous candidates to approved current targets and never includes pr
     diagnosis,
     attempts: 2,
     phase: "generating",
-    last: "Regression tests failed",
+    last: "Model temporarily unavailable",
+    failedCheck: "Regression tests failed",
   };
   const files = { [a.path]: source, [b.path]: source };
   const prior = {
@@ -88,6 +89,9 @@ it("limits previous candidates to approved current targets and never includes pr
     "src/tests/sample.js": "hidden test",
   };
   await agent.propose(job, files, prior);
+  expect(JSON.parse(ask.mock.calls[0][0].failure!).reason).toBe(
+    "Regression tests failed",
+  );
   expect(ask.mock.calls[0][0].previous).toEqual({ [a.path]: "previous fix" });
   await agent.propose(job, files, { ...prior, [a.path]: "hidden-value" });
   expect(JSON.stringify(ask.mock.calls[1][0])).not.toMatch(

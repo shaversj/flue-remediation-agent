@@ -11,10 +11,10 @@ import { evidence, repairer } from "./repair.js";
 import { digest, policyRules, snapshot, selectPacks } from "./rules.js";
 import { scan } from "./semgrep.js";
 import type { Hit } from "./semgrep.js";
-import { Ledger } from "./state.js";
+import { jobModel, Ledger } from "./state.js";
 import type { Job, Seed, Skipped } from "./state.js";
 import { checkPatch, runChecks, sourcePath, verify } from "./verify.js";
-import { Abstention, sourceView } from "./tools.js";
+import { Abstention, safeFailure, sourceView } from "./tools.js";
 import { drive } from "./workflow.js";
 import { github } from "./github.js";
 
@@ -50,6 +50,7 @@ export async function run() {
         token,
         Object.keys(files).filter((p) => !selectPacks([p]).unknown.length),
       );
+    let blocked = false;
     const baselines = new Map<string, Hit[]>();
     async function processScan(s: Scan, historical: string[]) {
       if ((await gh.base()) !== s.commit) {
@@ -63,9 +64,16 @@ export async function run() {
       }
       const issues = await sem.issues();
       const skipped: Skipped[] = [];
-      const prior = db.owned(c.repo, s.commit);
+      const scope = {
+        repo: c.repo,
+        base: s.commit,
+        scan: s.id,
+        model: model?.selection.specifier,
+        policy,
+      };
+      const { held, resume } = db.owned(scope);
       const candidates = issues.flatMap((issue) => {
-        if (prior.has(issue.id)) {
+        if (held.has(issue.id)) {
           skipped.push({ id: issue.id, reason: "Already recorded" });
           return [];
         }
@@ -137,41 +145,33 @@ export async function run() {
           const key = occurrence(h);
           counts.set(key, 1 + (counts.get(key) ?? 0));
         }
-        const targets = list.filter((h) => {
+        const source = { ...scope, component: name, snapshot: rules.digest };
+        const unique = list.filter((h) => {
           if (counts.get(occurrence(h)) === 1) return true;
           skipped.push({ id: h.id, reason: "Ambiguous occurrence" });
           return false;
         });
-        if (!targets.length || c.mode === "inspect") continue;
+        if (c.mode === "inspect") continue;
+        const grouped = Map.groupBy(unique, (h) => resume.get(h.id));
+        for (const [job, targets] of grouped) {
+          if (job) seeds.push({ ...source, targets, diagnosis: job.diagnosis });
+        }
+        const targets = grouped.get(undefined);
+        if (!targets) continue;
         try {
           const groups = await agent(name).diagnose(
-            {
-              repo: c.repo,
-              base: s.commit,
-              scan: s.id,
-              component: name,
-              targets,
-              snapshot: rules.digest,
-              policy,
-            },
+            { ...source, targets },
             files,
           );
           seeds.push(...groups);
         } catch (error) {
-          if (
-            error instanceof Error &&
-            [
-              "Model unavailable",
-              "Model timed out",
-              "Model process exited",
-              "Missing tool decision",
-            ].includes(error.message)
-          )
-            throw error;
+          // Finish independent components and commit this scan once, even
+          // when every model request fails. Only a later scan may retry.
           const reason =
             error instanceof Abstention
               ? "Diagnosis declined (" + error.reason + ")"
-              : "Diagnosis unavailable";
+              : safeFailure(error, "Diagnosis unavailable");
+          if (!(error instanceof Abstention)) blocked = true;
           for (const t of targets) skipped.push({ id: t.id, reason });
         }
       }
@@ -189,12 +189,10 @@ export async function run() {
       db.ingest(s.id, seeds, skipped, historical);
     }
     const current = async (j: Job) => {
-      // Jobs written before model selection always used MiniMax-M4.
-      const originalModel = j.model ?? "minimax/MiniMax-M4";
       if (
         j.repo !== c.repo ||
         policy !== j.policy ||
-        originalModel !== model?.selection.specifier ||
+        jobModel(j) !== model?.selection.specifier ||
         j.base !== (await gh.base()) ||
         pinned(git.tree(j.base)).digest !== j.snapshot
       )
@@ -211,7 +209,6 @@ export async function run() {
         ),
       );
     };
-    let blocked = false;
     try {
       const scans = await sem.scans();
       const initial = !db.initialized();

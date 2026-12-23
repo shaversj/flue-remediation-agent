@@ -14,19 +14,39 @@ The worker, evals and GitHub Actions use the same model selector in `src/provide
 
 `inspect` skips model configuration. `verify` and `publish` require source approval and a provider on the repository’s `approvedProviders` list. If the list is absent, the original MiniMax approval still applies only to MiniMax.
 
-`src/model.ts` keeps credentials private. The repair code can request filtered source and ask for a decision. The client checks inputs and proposed edits against all configured keys. Each turn runs in a fresh Flue process with a temporary home and only the selected provider’s key. `src/agents/repair.ts` uses that model for the turn. There is no cross-provider fallback.
+`src/model.ts` keeps credentials private. The repair code can request filtered source and ask for a decision. The client checks inputs and proposed edits against all configured keys. Each diagnosis or proposal runs in a fresh Flue process with a temporary home and only the selected provider’s key. There is no cross-provider fallback.
+
+`src/agents/prompts.ts` ships the fixed instructions with the trusted build. `src/agents/repair.ts` selects the stage, registers its tools and validates submissions. Source, failed checks and prior edits enter as untrusted data. A target repository cannot supply instructions or enable patch submission during diagnosis.
 
 The worker records the model ID with its provider on each job. Retries and split repairs inherit it. A different selection blocks the job before another attempt. Existing jobs without this field used `minimax/MiniMax-M4`. Rotating a key leaves the job’s identity unchanged.
 
+## Model requests
+
+Flue 2.3.1 handles up to three consecutive transient retries. The parent enforces a single 180-second deadline for the request, including backoff and one optional reminder after a successful prose-only reply. A second missing decision is invalid.
+
+The agent observes its own final model turn even when usage collection is off. A later successful turn supersedes earlier errors. Only Flue’s retry-exhaustion event confirms a transient failure. A failed turn with an unknown cause can establish non-delivery but cannot authorize a later retry. The child sends a fixed failure code separately from tool output. The parent validates this envelope before the worker can release a reservation.
+
 ## Recovery
 
-`src/state.ts` takes an exclusive worker lock and journals transitions in a separate SQLite database. `src/workflow.ts` reserves an attempt before generation. Restarting verification reuses the commit. Losing a generation spends that attempt. Scans and CI polls spend none.
+`src/state.ts` takes an exclusive worker lock and journals transitions in a separate SQLite database. If diagnosis fails, the worker records a fixed reason for each affected finding, ingests healthy groups and finishes available work before exiting nonzero. A later scan may reconsider skipped findings. Restarting the worker does not replay a recorded scan.
+
+`src/workflow.ts` reserves one attempt before generation. The worker handles each outcome as follows.
+
+| Outcome | Effect on the job |
+| --- | --- |
+| Confirmed model failure before a decision | Atomically restore the previous attempt count and block the job with the failure reason. |
+| Final rejection, invalid submission or explicit refusal to patch | Block and keep the charge. A model error after a rejected submission cannot release it. |
+| Child timeout, unexpected exit or ambiguous reply | Block and keep the charge. |
+| Worker interrupted during generation | Keep the charge. Resume the same group if budget remains, otherwise mark it exhausted. |
+| Worker interrupted during verification | Reuse the saved commit. |
+
+Only a new eligible scan can resume a transient delivery block. The worker checks model, policy, issue eligibility and draft ownership again. On the same commit it requires the identical rule snapshot and full reproduced group, then reuses the job and diagnosis. On a newer commit it diagnoses again and carries the spent attempts and confirmed failure count without old code excerpts. Jobs with pending writes, drafts or dependencies stay blocked.
 
 After a failed check, the journal keeps a reference to the rejected commit. The next attempt starts from the original base and receives excerpts from the previous edits as context. The worker filters these excerpts through the same source and credential checks, limits them to the current targets and includes at most 5,000 characters from each of eight files. A split job only receives its own files. If context is missing during a retry, the model can review that evidence once before declining.
 
 When generation fails, the worker records the stage (`propose`, `validate` or `commit`) and a fixed reason in the journal and worker output. Unknown exceptions produce a generic message for that stage. Raw provider errors and abstention quotes stay out of the logs.
 
-Each issue gets three attempts total, including failed draft CI. After two failures, separable file groups get one final attempt each. When an existing draft covers both, the second group waits for the first draft replacement to be confirmed. A stale base, conflicting branch, uncertain evidence or exhausted budget stops the repair. Existing drafts stay open. Human review ends automation.
+Each issue gets three attempts total, including failed draft CI. A split requires two confirmed candidate failures and one remaining attempt. An interruption or a legacy count without check evidence cannot trigger a split. Each resulting group inherits the two spent attempts. When an existing draft covers both, the second group waits for the first draft replacement to be confirmed. A stale base, conflicting branch, uncertain evidence or exhausted budget stops the repair. Existing drafts stay open. Human review ends automation.
 
 ## Evaluation
 

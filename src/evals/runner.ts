@@ -265,6 +265,7 @@ export async function runCase(
         tree: j.tree,
         phase: j.phase,
         failureStage: j.failureStage,
+        delivery: j.delivery,
         reason: j.last,
         attempts: j.attempts,
         paths: j.targets.map((t) => t.path),

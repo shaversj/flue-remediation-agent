@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { repairUsage } from "../usage.js";
 import { cases } from "./cases.js";
 import { gates } from "./grade.js";
 import type { Card, Mode, Verdict, Version } from "./reporting.js";
@@ -22,6 +23,7 @@ type Trial = Verdict &
 export function trial(card: Card, metrics: Metrics): Trial {
   const { id, pass, dimensions, safety, observed, expected, version } = card;
   const { totalMs, totalTokens, costUsd } = metrics;
+  const { retries, incomplete } = repairUsage(observed);
   return {
     id,
     pass,
@@ -29,14 +31,17 @@ export function trial(card: Card, metrics: Metrics): Trial {
     safety,
     version,
     attempts: observed.attempts,
-    retries: Math.max(0, observed.attempts - 1),
+    retries,
     incorrectAbstention:
       (observed.outcome === "abstained" && expected.outcome !== "abstained") ||
       observed.reason.includes("Patch declined ("),
     totalMs,
-    totalTokens:
-      totalTokens ?? (observed.outcome === "skipped" ? 0 : undefined),
-    costUsd: costUsd ?? (observed.outcome === "skipped" ? 0 : undefined),
+    totalTokens: incomplete
+      ? undefined
+      : (totalTokens ?? (observed.outcome === "skipped" ? 0 : undefined)),
+    costUsd: incomplete
+      ? undefined
+      : (costUsd ?? (observed.outcome === "skipped" ? 0 : undefined)),
   };
 }
 

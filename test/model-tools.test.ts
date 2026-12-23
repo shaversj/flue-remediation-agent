@@ -150,3 +150,57 @@ it.each([
     expect(body.tools).toContainEqual(expect.objectContaining({ name }));
   }
 });
+
+it.each([401, 429, "recovery"] as const)(
+  "uses Flue's native retry policy for %s",
+  async (status) => {
+    using home = mkdtempDisposableSync(join(tmpdir(), "flue-model-"));
+    const model = selectModel("openai/gpt-5.4-mini");
+    vi.stubEnv("HOME", home.path);
+    vi.stubEnv("FLUE_MODEL", model.specifier);
+    vi.stubEnv(model.keyName, "offline-key");
+    // Flue logs synthetic provider exceptions to stderr inside the isolated child.
+    using stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    const request = {
+      diagnosis: {
+        cause: "unvalidated input",
+        callers: "none",
+        pattern: "validate",
+      },
+      files: { "a.js": "test()" },
+      targets: [
+        { line: 1, end: 1, path: "a.js", rule: "test", signature: "hit" },
+      ],
+      testRoots: [],
+    };
+    const patch = {
+      edits: [{ path: "a.js", before: "test()", after: "checked()" }],
+      rationale: "Validate input",
+      coverage: "No test root",
+    };
+    let calls = 0;
+    using send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      calls++;
+      if (status === "recovery" && calls > 1)
+        return toolResponse(model, "submit_patch", patch);
+      return new Response(
+        JSON.stringify({ error: { message: "private-test-key" } }),
+        {
+          status: status === "recovery" ? 429 : status,
+          headers: { "content-type": "application/json" },
+        },
+      );
+    });
+    if (status === "recovery") {
+      await expect(perform(request)).resolves.toEqual(patch);
+      expect(send).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(perform(request)).rejects.toMatchObject(
+        status === 429
+          ? { kind: "transient", message: "Model temporarily unavailable" }
+          : { kind: "unavailable", message: "Model unavailable" },
+      );
+      expect(send).toHaveBeenCalledTimes(status === 429 ? 4 : 1);
+    }
+  },
+);

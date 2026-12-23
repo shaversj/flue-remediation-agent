@@ -79,4 +79,10 @@ Copy [worker.example.json](worker.example.json) to `.state/worker.json` and repl
 4. List every required GitHub Actions job by App ID, workflow ID, PR event and exact job name. An explicit empty array means the repository runs no draft checks. Other CI providers and ambiguous or incomplete responses cannot authorize promotion. Verify a passing draft, failed CI, replay and a blocked repair before a pilot.
 5. Schedule `npm start` from this directory, for example every five minutes using a trusted launcher that refreshes the tokens. Only one process may own the SQLite lock. Preserve the private `.state` directory across runs. Monitor nonzero exits, blocked jobs and pending deadlines.
 
+## When a model request fails
+
+No retry configuration is needed. Flue handles temporary errors within the 180-second request deadline. Check the private `scans` table for skipped diagnoses after a nonzero exit. A new eligible scan may reconsider them. Restarting the schedule does not retry that scan.
+
+For a blocked proposal, check `failureStage`, `last` and `attempts`. A confirmed `Model temporarily unavailable` block can [resume on a fresh scan](architecture.md#recovery) with the same model, policy and clear draft ownership. For `Model unavailable`, check the selected provider’s access and credentials. A rejected key or unknown failure stays blocked. A timeout or lost child reply keeps the reserved attempt.
+
 Disable scheduling and revoke App access to stop. Keep the Git objects, scan records and history private for reconciliation. Never clear history to reset retry budgets.

@@ -99,7 +99,10 @@ export function repairer(
           ),
           failure:
             j.attempts > 1
-              ? JSON.stringify({ reason: j.last, ...j.feedback })
+              ? JSON.stringify({
+                  reason: j.failedCheck ?? j.last,
+                  ...j.feedback,
+                })
               : undefined,
         },
         collect,

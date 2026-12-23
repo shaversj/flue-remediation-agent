@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { Ledger } from "../src/state.js";
 import { Archive } from "../src/archive.js";
+import { Abstention, ModelDeliveryError } from "../src/tools.js";
 import { drive } from "../src/workflow.js";
 import type { Job } from "../src/state.js";
 import type { Services } from "../src/workflow.js";
@@ -33,6 +34,8 @@ function setup(n = 1) {
     component: "a",
     base,
     snapshot: "pinned",
+    policy: "approved",
+    model: "openai/gpt-5.4-mini",
     targets,
     diagnosis: { cause: "sql", callers: "lookup", pattern: "bind" },
   };
@@ -126,21 +129,22 @@ it("a lost generation spends one slot", async () => {
   expect(ledger.jobs()).toMatchObject([{ phase: "review", attempts: 2 }]);
   ledger.close();
 });
-it("restricts a recovered split to each child's remaining paths", async () => {
+it("restricts a split after two failed checks to each child's remaining paths", async () => {
   const { ledger, api } = setup(2);
   const [j] = ledger.jobs();
-  j.phase = "generating";
-  j.attempts = 2;
-  ledger.save(j);
+  api.verify = async (job) => ({
+    ok: job.attempts === 3,
+    reason: "Build failed",
+  });
   const propose = api.propose;
   api.propose = async (job, base) => {
     const patch = await propose(job, base);
-    if (job.id === j.id)
+    if (job.attempts === 3 && job.id === j.id)
       patch.edits.push({ path: "1.js", before: "broken", after: "disallowed" });
     return patch;
   };
   await drive(ledger, api);
-  expect(ledger.jobs()[0].phase).toBe("blocked");
+  expect(ledger.jobs().map((j) => j.phase)).toEqual(["blocked", "review"]);
   ledger.close();
 });
 it("resumes independent work without spending another attempt on pending CI", async () => {
@@ -291,4 +295,231 @@ it("gives each split retry its own previous candidate while applying changes to 
   } finally {
     ledger.close();
   }
+});
+
+it("releases just the undelivered proposal, then resumes once on a fresh matching scan", async () => {
+  const { ledger, api, dir, seed } = setup(2);
+  const propose = api.propose;
+  const calls: unknown[] = [];
+  let published = 0;
+  api.propose = async (j, base, previous) => {
+    calls.push([j.attempts, j.failedCheck, previous]);
+    if (calls.length === 2) throw new ModelDeliveryError("transient");
+    return propose(j, base);
+  };
+  api.verify = async (j) => ({ ok: j.attempts > 1, reason: "Build failed" });
+  api.publish = async () => {
+    published++;
+    return "review";
+  };
+  await drive(ledger, api);
+  const [original] = ledger.jobs();
+  ledger.close();
+  for (let i = 0; i < 2; i++) {
+    const db = new Ledger(dir);
+    await drive(db, api);
+    expect(db.jobs()).toMatchObject([
+      {
+        phase: "blocked",
+        attempts: 1,
+        failedCheck: "Build failed",
+        last: "Model temporarily unavailable",
+        failureStage: "propose",
+      },
+    ]);
+    db.close();
+  }
+  expect(calls).toHaveLength(2);
+  expect(published).toBe(0);
+  const db = new Ledger(dir);
+  for (const change of [
+    { model: "other" },
+    { policy: "other" },
+    { snapshot: "other" },
+    { targets: seed.targets.slice(1) },
+    {
+      targets: seed.targets.map((t) => ({
+        ...t,
+        range: [0, 1] as [number, number],
+      })),
+    },
+    { targets: seed.targets.map((t) => ({ ...t, signature: "changed" })) },
+  ]) {
+    const scan = JSON.stringify(change);
+    db.ingest(scan, [{ ...seed, scan, ...change }]);
+    expect(db.jobs()).toEqual([original]);
+  }
+  const fresh = { ...seed, scan: "next" };
+  db.ingest(fresh.scan, [fresh]);
+  await drive(db, api);
+  db.ingest(fresh.scan, [fresh]);
+  await drive(db, api);
+  expect(db.jobs()).toMatchObject([
+    { id: original.id, phase: "review", attempts: 2, scan: "next" },
+  ]);
+  expect(db.jobs()[0].failureStage).toBeUndefined();
+  expect(published).toBe(1);
+  expect(calls).toHaveLength(3);
+  expect(calls[2]).toEqual([
+    2,
+    "Build failed",
+    { "0.js": "done", "1.js": "done" },
+  ]);
+  db.close();
+});
+it.each([
+  [new ModelDeliveryError("unavailable"), 0],
+  [new Error("Model temporarily unavailable"), 1],
+  [new Error("Model process exited"), 1],
+  [new Error("Model timed out"), 1],
+  [new Error("Missing tool decision"), 1],
+  [new Abstention("unsafe_change"), 1],
+] as const)("does not automatically resume %s", async (error, attempts) => {
+  const { ledger, api, seed } = setup();
+  api.propose = async () => {
+    throw error;
+  };
+  await drive(ledger, api);
+  for (const base of [seed.base, "next"])
+    ledger.ingest(base, [{ ...seed, base, scan: base }]);
+  expect(ledger.jobs()).toMatchObject([
+    { phase: "blocked", attempts, failureStage: "propose" },
+  ]);
+  ledger.close();
+});
+it.each([
+  { pr: 8 },
+  { intent: "pending" },
+  { published: "head" },
+  { dependsOn: "draft" },
+])("leaves unresolved draft ownership alone (%j)", async (ownership) => {
+  const { ledger, api, seed } = setup();
+  api.propose = async (job) => {
+    Object.assign(job, ownership);
+    throw new ModelDeliveryError("transient");
+  };
+  await drive(ledger, api);
+  for (const base of [seed.base, "new"])
+    ledger.ingest(base, [{ ...seed, base, scan: base }]);
+  expect(ledger.jobs()).toMatchObject([{ phase: "blocked", attempts: 0 }]);
+  ledger.close();
+});
+it("carries spent attempts and fresh diagnosis to a new base without stale code", async () => {
+  const { ledger, api, seed, git } = setup();
+  const propose = api.propose;
+  api.propose = async (j, base) => {
+    if (j.attempts === 2) throw new ModelDeliveryError("transient");
+    return propose(j, base);
+  };
+  api.verify = async () => ({ ok: false, reason: "Build failed" });
+  await drive(ledger, api);
+  const base = git.commit({ "0.js": "broken", readme: "new" }, seed.base);
+  const diagnosis = { ...seed.diagnosis, cause: "current" };
+  ledger.ingest("new", [{ ...seed, base, diagnosis, scan: "new" }]);
+  expect(ledger.jobs()).toMatchObject([
+    { attempts: 1, phase: "blocked" },
+    { base, attempts: 1, phase: "queued", diagnosis },
+  ]);
+  expect(ledger.jobs()[1].failedHead).toBeUndefined();
+  expect(ledger.jobs()[1].feedback).toBeUndefined();
+  ledger.close();
+});
+it.each([1, 2, 3])(
+  "keeps interrupted reservation %i without splitting the group",
+  async (attempts) => {
+    const { ledger, api } = setup(2);
+    const [j] = ledger.jobs();
+    ledger.save({ ...j, attempts, phase: "generating" });
+    api.verify = async (j) => ({
+      ok: j.attempts === 3,
+      reason: "Build failed",
+    });
+    await drive(ledger, api);
+    expect(ledger.jobs()).toMatchObject([
+      {
+        attempts: 3,
+        phase: attempts === 3 ? "exhausted" : "review",
+        targets: j.targets,
+      },
+    ]);
+    ledger.close();
+  },
+);
+it("reuses a saved verification commit without another proposal", async () => {
+  const { ledger, git, api, seed } = setup();
+  const head = git.commit({ "0.js": "done" }, seed.base);
+  ledger.save({
+    ...ledger.jobs()[0],
+    phase: "verify",
+    head,
+    tree: git.treeId(head),
+    attempts: 1,
+  });
+  api.propose = async () => {
+    throw Error("unexpected proposal");
+  };
+  await drive(ledger, api);
+  expect(ledger.jobs()).toMatchObject([{ head, attempts: 1, phase: "review" }]);
+  ledger.close();
+});
+it("splits after two required CI failures, preserving the model and scoped evidence", async () => {
+  const { ledger, api, seed } = setup(2);
+  const propose = api.propose;
+  const seen: unknown[] = [];
+  api.propose = async (j, base, previous) => {
+    if (j.attempts === 3)
+      seen.push([
+        j.model,
+        j.failedCheck,
+        j.feedback?.changed,
+        Object.keys(previous!),
+      ]);
+    return propose(j, base);
+  };
+  api.publish = async (j) => {
+    if (j.attempts < 3) {
+      j.pr = 1;
+      return "failed";
+    }
+    if (j.pr) j.replaced = true;
+    return "review";
+  };
+  await drive(ledger, api);
+  expect(seen).toEqual(
+    ["0.js", "1.js"].map((path) => [
+      seed.model,
+      "Required draft CI failed",
+      [path],
+      [path],
+    ]),
+  );
+  expect(ledger.jobs().map((j) => j.attempts)).toEqual([3, 3]);
+  ledger.close();
+});
+
+it("does not transfer pending work to a different model or policy when the base changes", () => {
+  const { ledger, seed } = setup();
+  for (const change of [{ model: "other" }, { policy: "other" }]) {
+    const next = {
+      ...seed,
+      ...change,
+      scan: JSON.stringify(change),
+      base: "new",
+    };
+    expect(ledger.owned(next).held.has("0")).toBe(true);
+    ledger.ingest(next.scan, [next]);
+  }
+  expect(ledger.jobs()).toHaveLength(1);
+  ledger.close();
+});
+it("requires evidence of both failed checks before splitting an older job", async () => {
+  const { ledger, api } = setup(2);
+  const [job] = ledger.jobs();
+  ledger.save({ ...job, attempts: 1, failedChecks: undefined });
+  api.verify = async (j) => ({ ok: j.attempts === 3, reason: "Build failed" });
+  await drive(ledger, api);
+  expect(ledger.jobs()).toMatchObject([
+    { phase: "review", attempts: 3, targets: job.targets },
+  ]);
+  ledger.close();
 });

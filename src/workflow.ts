@@ -3,7 +3,7 @@ import type { Archive } from "./archive.js";
 import type { Tree } from "./container.js";
 import type { Ledger, Job } from "./state.js";
 import type { Proposal } from "./tools.js";
-import { Abstention, edit, safeFailure } from "./tools.js";
+import { Abstention, ModelDeliveryError, edit, safeFailure } from "./tools.js";
 import { checkPatch } from "./verify.js";
 import type { Verification } from "./verify.js";
 
@@ -30,11 +30,13 @@ function failed(ledger: Ledger, j: Job, problem: Verification) {
     };
   };
   // Split jobs inherit the rejected candidate as context, never as their base.
-  j.failedHead = j.phase === "generating" ? undefined : j.head;
+  j.failedHead = j.head;
+  j.failedCheck = problem.reason;
+  j.failedChecks = (j.failedChecks ?? 0) + 1;
   j.feedback = feedback(j.targets);
   j.last = problem.reason;
   j.phase = j.attempts >= 3 ? "exhausted" : "queued";
-  if (j.attempts === 2) {
+  if (j.attempts === 2 && j.failedChecks === 2) {
     const paths = [...new Set(j.targets.map((h) => h.path))];
     const separate = problem.unresolved?.length
       ? problem.unresolved
@@ -121,15 +123,19 @@ export async function drive(ledger: Ledger, api: Services) {
             ? api.testRoots(job)
             : api.testRoots;
         if (job.phase === "generating") {
-          failed(ledger, job, { ok: false, reason: "Interrupted generation" });
+          // The reservation survived a crash, but there is no failed check.
+          job.phase = job.attempts >= 3 ? "exhausted" : "queued";
+          job.last = "Interrupted generation";
+          save();
           if (job.attempts >= 3) break;
         }
         const allowed = job.targets.map((t) => t.path);
         if (job.phase === "queued") {
           job.attempts++;
           job.phase = "generating";
+          job.failureStage = undefined;
+          job.delivery = undefined;
           save();
-          generation = "propose";
           let previous: Tree | undefined;
           if (job.failedHead) {
             const candidate = api.git.tree(job.failedHead);
@@ -143,6 +149,7 @@ export async function drive(ledger: Ledger, api: Services) {
                 .map((path) => [path, candidate[path]]),
             );
           }
+          generation = "propose";
           const p = await api.propose(job, base, previous);
           generation = "validate";
           const files = edit(base, p.edits, allowed, testRoots);
@@ -196,6 +203,12 @@ export async function drive(ledger: Ledger, api: Services) {
         job.unavailableUntil ??=
           job.deadline ?? Date.now() + (api.recoveryMs ?? 900000);
       } else job.phase = "blocked";
+      // Only the trusted child envelope proves that no decision was made.
+      // An exit, timeout or lost reply keeps the saved reservation.
+      if (generation === "propose" && error instanceof ModelDeliveryError) {
+        job.attempts--;
+        job.delivery = error.kind;
+      }
       job.failureStage = generation;
       const fallback = generation
         ? {

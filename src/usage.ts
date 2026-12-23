@@ -23,3 +23,21 @@ export const turnUsage = z.object({
 });
 export type Turn = z.output<typeof turnUsage>;
 export type Collect = (turn: Turn) => void;
+
+// Older scorecards retain only the fixed worker labels. A measured diagnosis
+// cannot stand in for a lost repair response, even on a split job.
+export function repairUsage({
+  attempts,
+  reason,
+}: {
+  attempts: number;
+  reason: string;
+}) {
+  return {
+    retries: Math.max(0, attempts - 1),
+    incomplete:
+      /Model (temporarily unavailable|unavailable|timed out|process exited)|Unexpected tool response/.test(
+        reason,
+      ),
+  };
+}

@@ -27,10 +27,21 @@ export class Abstention extends Error {
   }
 }
 
+export class ModelDeliveryError extends Error {
+  constructor(readonly kind: "transient" | "unavailable") {
+    super(
+      kind === "transient"
+        ? "Model temporarily unavailable"
+        : "Model unavailable",
+    );
+  }
+}
+
 // These labels can cross the child-process boundary and enter the journal.
 // Never forward arbitrary exceptions, source fragments or provider messages.
 const reportable = new Set([
   "Model unavailable",
+  "Model temporarily unavailable",
   "Model timed out",
   "Model process exited",
   "Missing tool decision",

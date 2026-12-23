@@ -205,3 +205,25 @@ it("keeps pre-provider MiniMax baselines comparable and isolates different provi
     compare(summarize("live", old), summarize("live", current)),
   ).toThrow();
 });
+
+it.each([
+  "Model process exited",
+  "Model unavailable",
+  "Model temporarily unavailable",
+  "Model timed out",
+])("discards partial totals in older results after %s", (reason) => {
+  const c = cases[0];
+  const card = {
+    ...grade(c, {
+      ...control(c, false),
+      outcome: "blocked",
+      reason: "Passed, " + reason,
+    }),
+    commits: [],
+    actions: [],
+  };
+  const row = trial(card, { totalMs: 30, totalTokens: 300, costUsd: 0.1 });
+  expect(row.totalMs).toBe(30);
+  expect(row.totalTokens).toBeUndefined();
+  expect(row.costUsd).toBeUndefined();
+});

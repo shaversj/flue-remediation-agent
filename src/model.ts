@@ -2,6 +2,7 @@ import { fork } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import type { Tree } from "./container.js";
 import {
   ModelConfigurationError,
@@ -13,12 +14,20 @@ import type { Collect } from "./usage.js";
 import type { Group, Proposal, Request } from "./tools.js";
 import {
   Abstention,
+  ModelDeliveryError,
   safeFailure,
   sourceView,
   stopReasons,
   validateGroups,
   validateProposal,
 } from "./tools.js";
+
+// Only this child-owned envelope can release a reservation. Model output
+// (including any similarly named fields) is always nested under result.
+const deliveryFailure = z.strictObject({
+  failure: z.enum(["transient", "unavailable"]),
+  turns: z.array(turnUsage),
+});
 
 export function readDecision(
   response: unknown,
@@ -27,6 +36,21 @@ export function readDecision(
 ): Group[] | Proposal {
   if (!response || typeof response !== "object")
     throw Error("Unexpected tool response");
+  if ("failure" in response) {
+    const parsed = deliveryFailure.safeParse(response);
+    const stage = req.diagnosis ? "repair" : "diagnosis";
+    if (
+      !parsed.success ||
+      parsed.data.turns.some(
+        (turn) =>
+          turn.stage !== stage ||
+          turn.tools.includes("submit_patch") ||
+          turn.tools.includes("diagnose"),
+      )
+    )
+      throw Error("Unexpected tool response");
+    throw new ModelDeliveryError(parsed.data.failure);
+  }
   if ("error" in response) {
     const message = typeof response.error === "string" ? response.error : "";
     throw Error(safeFailure(Error(message), "Model unavailable"));

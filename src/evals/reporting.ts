@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { createHarness } from "vitest-evals/harness";
 import type { TranscriptEvent, UsageSummary } from "vitest-evals/harness";
 import { safeFailure } from "../tools.js";
-import { turnUsage } from "../usage.js";
+import { repairUsage, turnUsage } from "../usage.js";
 import type { Turn } from "../usage.js";
 import { cases } from "./cases.js";
 import type { Scenario } from "./cases.js";
@@ -87,16 +87,9 @@ export function resultFor(
     mode !== "scripted" && card.version?.provider
       ? { provider: card.version.provider, model: card.version.model }
       : {};
-  const usage: UsageSummary = {
-    toolCalls: n,
-    retries: Math.max(0, card.observed.attempts - 1),
-  };
-  // A settled diagnosis can precede a lost repair response. Its usage remains
-  // available in the turn detail, but cannot represent the whole trial.
-  const lostResponse = /Model (unavailable|timed out|process exited)/.test(
-    card.observed.reason,
-  );
-  if (mode !== "scripted" && measured.length && !lostResponse) {
+  const { retries, incomplete } = repairUsage(card.observed);
+  const usage: UsageSummary = { toolCalls: n, retries };
+  if (mode !== "scripted" && measured.length && !incomplete) {
     Object.assign(usage, identity);
     for (const field of [
       "inputTokens",

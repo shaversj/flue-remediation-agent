@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { selectPacks } from "../../src/rules.js";
-import { Abstention } from "../../src/tools.js";
+import { Abstention, ModelDeliveryError } from "../../src/tools.js";
 import { cases, baseFiles, fixtureRule } from "../../src/evals/cases.js";
 import { runCase } from "../../src/evals/runner.js";
 
@@ -10,6 +10,8 @@ export async function replay(
   id: string,
   fault?:
     | "outage"
+    | "undelivered patch"
+    | "lost reply"
     | "missing decision"
     | "patch rejection"
     | "abstain"
@@ -76,6 +78,9 @@ export async function replay(
           }));
         },
         async propose(job) {
+          if (fault === "undelivered patch")
+            throw new ModelDeliveryError("transient");
+          if (fault === "lost reply") throw Error("Model process exited");
           if (fault === "patch rejection")
             throw Error("Missing patch coverage");
           return {

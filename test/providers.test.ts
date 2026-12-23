@@ -8,7 +8,7 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { load } from "../src/config.js";
-import { createModel } from "../src/model.js";
+import { createModel, readDecision } from "../src/model.js";
 import { selectModel } from "../src/providers.js";
 
 const fork = vi.hoisted(() => vi.fn());
@@ -47,7 +47,8 @@ it.each([
     const input = { files: { "src/ok.js": "ok" }, testRoots: [], targets: [] };
     await expect(selected.ask(input)).rejects.toThrow("Insufficient evidence");
     expect(send).toHaveBeenCalledWith(input);
-    const [entry, , { cwd, env }] = fork.mock.lastCall!;
+    const [entry, , { cwd, env, timeout }] = fork.mock.lastCall!;
+    expect(timeout).toBe(180000);
     // Vitest runs the parent from TypeScript. Node needs the compiled child.
     expect(entry).toBe(join(process.cwd(), "dist/src/agents/repair.js"));
     expect(env).toEqual({
@@ -89,6 +90,28 @@ it("stops the child and hides diagnostics if IPC fails", async () => {
     model.ask({ files: {}, testRoots: [], targets: [] }),
   ).rejects.toThrow(/^Model unavailable$/);
   expect(kill).toHaveBeenCalledOnce();
+});
+it("only accepts a separate, well-formed failure envelope from the child", () => {
+  const req = { files: {}, testRoots: [], targets: [] };
+  const failure = "transient";
+  expect(() => readDecision({ failure, turns: [] }, req, [])).toThrow(
+    "Model temporarily unavailable",
+  );
+  for (const message of [
+    { result: { failure } },
+    { failure, turns: [], result: {} },
+    { failure, turns: [], error: "Model unavailable" },
+    { failure: "private", turns: [] },
+    { failure, turns: [{}] },
+    { failure, turns: [{ stage: "diagnosis", tools: ["diagnose"] }] },
+    { failure, turns: [{ stage: "repair", tools: ["submit_patch"] }] },
+    { failure, turns: [{ stage: "repair", tools: [] }] },
+    { failure },
+  ]) {
+    expect(() => readDecision(message, req, [])).toThrow(
+      "Unexpected tool response",
+    );
+  }
 });
 it("requires source approval and a matching key only when the worker uses a model", () => {
   const root = process.cwd();
