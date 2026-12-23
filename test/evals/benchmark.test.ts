@@ -9,6 +9,8 @@ import {
   summaryText,
   matchTrial,
 } from "../../src/evals/benchmark.js";
+import { failureSummary } from "../../src/evals/diagnostics.js";
+import { replay } from "./scripted.js";
 
 function suite() {
   return cases.map((c) => {
@@ -126,6 +128,64 @@ it("prints only bounded scores in CI, never version text or arbitrary error cont
   expect(report).toContain("75/75");
   expect(report).toContain("60/60");
   expect(report).not.toContain("private");
+});
+
+it("expands only failed cases in CI and groups repeated failures by all five fields", async () => {
+  const pass = trial(await replay("E09"), {});
+  const failed = trial(await replay("E09", "third proposal timeout"), {});
+  const outage = trial(await replay("E09", "undelivered patch"), {});
+  expect(failureSummary([pass])).toBe("");
+  const single = failureSummary([failed]);
+  expect(single).toContain(
+    "<details>\n<summary>E09 · Proposal · Model timed out</summary>",
+  );
+  expect(single).toContain("Attempts used: 3");
+  expect(single).toContain("Model delivery: unknown");
+  expect(single).toContain("Distinct patches: 1");
+  expect(single).toContain("1. Injected failure");
+  expect(single).toContain("3. Not run");
+  expect(single).toContain("</details>");
+  const combined = failureSummary([failed, pass, failed, pass, outage]);
+  expect(combined.match(/<details>/g)).toHaveLength(2);
+  expect(combined).toContain("Model timed out · 2 trials");
+  expect(combined).toContain("Model delivery: transient");
+  expect(summaryText(summarize("scripted", [[failed]]))).not.toContain(
+    "<details>",
+  );
+});
+
+it("keeps missing and untrusted diagnostic fields out of the job summary", () => {
+  const old = { ...suite()[0], pass: false };
+  expect(failureSummary([old])).toContain("Distinct patches: unknown");
+  const unsafe = "violet764</summary>\n::error::private";
+  const bad = {
+    ...old,
+    attempts: 9000,
+    diagnostics: {
+      stage: unsafe,
+      reason: unsafe,
+      delivery: unsafe,
+      patches: -2,
+      checks: [{ attempt: 5678, result: unsafe }],
+    },
+  };
+  const text = failureSummary([bad, { ...bad, id: unsafe }]);
+  expect(text).toContain("<summary>E01");
+  expect(text).not.toMatch(/violet764|private|9000|5678|-2/);
+  expect(text.match(/<details>/g)).toHaveLength(1);
+  const reasonOnly = {
+    ...old,
+    diagnostics: {
+      stage: "Proposal",
+      reason: unsafe,
+      delivery: "unknown",
+      patches: 0,
+      checks: [],
+    },
+  };
+  const sanitized = failureSummary([reasonOnly]);
+  expect(sanitized).toContain("Proposal · unknown");
+  expect(sanitized).not.toContain("violet764");
 });
 
 it("prevents comparison when E14 lost its explicit grader version", () => {

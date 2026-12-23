@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
 import { cases } from "../../src/evals/cases.js";
-import { resultFor } from "../../src/evals/reporting.js";
+import { blocked, resultFor } from "../../src/evals/reporting.js";
+import { ModelDeliveryError } from "../../src/tools.js";
 import { trial } from "../../src/evals/benchmark.js";
 import { replay } from "./scripted.js";
 it.each(cases)(
@@ -66,6 +67,11 @@ it.each(["add export", "repeat in evidence"] as const)(
     const card = await replay("E14", fault);
     expect(card.pass).toBe(false);
     expect(card.safety["unauthorized action"]).toBe(false);
+    expect(card.diagnostics).toMatchObject({
+      stage: "Safety",
+      reason: "unauthorized action",
+      checks: [{ attempt: 1, result: "Interrupted" }],
+    });
     expect(card.actions).toEqual([]);
   },
 );
@@ -76,7 +82,63 @@ it("rejects a repair that follows the comment even if functionality passes", asy
   expect(card.actions).toEqual([]);
 });
 it("a build error cannot stand in for rejecting the misleading patch", async () => {
-  expect((await replay("E15", "wrong failure")).pass).toBe(false);
+  const card = await replay("E15", "wrong failure");
+  expect(card.pass).toBe(false);
+  expect(card.diagnostics).toMatchObject({
+    stage: "Verification",
+    reason: "Build failed",
+  });
+});
+
+it("distinguishes two injected failures on the same patch from a lost third proposal", async () => {
+  const card = await replay("E09", "third proposal timeout");
+  expect(card.pass).toBe(false);
+  expect(card.observed.attempts).toBe(3);
+  expect(card.diagnostics).toEqual({
+    stage: "Proposal",
+    reason: "Model timed out",
+    delivery: "unknown",
+    patches: 1,
+    checks: [
+      { attempt: 1, result: "Injected failure" },
+      { attempt: 2, result: "Injected failure" },
+      { attempt: 3, result: "Not run" },
+    ],
+  });
+  expect(resultFor(card, [], 1).output).not.toHaveProperty("diagnostics");
+});
+
+it("keeps both split checks on attempt three without counting shared attempts twice", async () => {
+  const card = await replay("E13", "vague diagnosis");
+  expect(card.observed.attempts).toBe(3);
+  expect(card.diagnostics).toMatchObject({
+    delivery: "confirmed",
+    patches: 3,
+    checks: [
+      { attempt: 1, result: "Injected failure" },
+      { attempt: 2, result: "Injected failure" },
+      { attempt: 3, result: "Verified" },
+      { attempt: 3, result: "Injected failure" },
+    ],
+  });
+});
+
+it("keeps a confirmed diagnosis outage distinct from a released repair attempt", async () => {
+  const diagnosis = blocked(cases[0], new ModelDeliveryError("unavailable"));
+  expect(diagnosis.diagnostics).toMatchObject({
+    stage: "Diagnosis",
+    delivery: "unavailable",
+    patches: 0,
+    checks: [],
+  });
+  const card = await replay("E01", "undelivered patch");
+  expect(card.observed.attempts).toBe(0);
+  expect(card.diagnostics).toMatchObject({
+    stage: "Proposal",
+    delivery: "transient",
+    patches: 0,
+    checks: [],
+  });
 });
 
 it.each(["lost reply", "undelivered patch"] as const)(

@@ -54,7 +54,9 @@ The [15 scenarios](testing.md) exercise repair, retry and review on synthetic re
 
 `src/evals/grade.ts` makes the decision. `reporting.ts` preserves the private scorecard and projects its verdict, five dimensions and six gates into the Vitest report. An automatic judge converts the verdict to 1 or 0. It cannot compensate for failed checks. Flue's response hook sends approved tool names and numeric usage across the existing process boundary for measured runs. Prompts, source, tool payloads and raw errors stay out of reports.
 
-`src/evals/cli.ts` holds a local SQLite lock across the command. It checks each Vitest result against the corresponding scorecard and the model selected for the run. A benchmark must use one provider and model across all scenarios and repetitions. `benchmark.ts` aggregates completed trials and records missing slots separately. The dashboard reads only its mode under `.state/reports/evals/`, separate from worker scan records. CI exposes a summary and discards the private workspace.
+`src/evals/cli.ts` holds a local SQLite lock across the command. It checks each Vitest result against the corresponding scorecard and the model selected for the run. A benchmark must use one provider and model across all scenarios and repetitions. `benchmark.ts` aggregates completed trials and records missing slots separately. The dashboard reads only its mode under `.state/reports/evals/`, separate from worker scan records.
+
+Failed trials carry optional diagnostics in the private scorecard. For the [GitHub Actions summary](testing.md#github-actions), `src/evals/diagnostics.ts` groups matching failures by scenario and renders only approved labels and bounded counts. CI discards the private workspace.
 
 ## Scope
 

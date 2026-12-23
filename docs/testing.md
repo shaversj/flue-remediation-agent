@@ -70,7 +70,11 @@ To reuse trusted baseline scans, run `npm run evals:baselines` and set `REPLAY_B
 
 ## GitHub Actions
 
-Pull requests run the build and credential-free offline tests. [Set up the live environment](setup.md#github-actions-evaluations) for a manual 15-case run or weekly 75-trial benchmark. A shared concurrency group prevents overlapping live jobs. Only the sanitized score summary goes to the GitHub job summary. No raw reports are uploaded. GitHub delivery remains simulated and does not validate real publishing permissions.
+Pull requests run the build and credential-free offline tests. [Set up the live environment](setup.md#github-actions-evaluations) for a manual 15-case run or weekly 75-trial benchmark. A shared concurrency group prevents overlapping live jobs. GitHub delivery remains simulated and does not validate real publishing permissions.
+
+For failed evals, expand **Failed scenarios** entries in the GitHub Actions job summary. Each entry shows the stage and reason, attempts used, verification outcomes by attempt, model delivery status and number of distinct patches that reached verification. Identical failures for a scenario share one entry with a count. A timeout leaves delivery unknown. An injected failure is intentional and can be part of a passing scenario, as in E09.
+
+Only fixed labels and counts appear in these entries. The runner counts identical candidate trees once and keeps their IDs private. No raw reports are uploaded. Passing runs and console summaries stay unchanged.
 
 ## Local validation on December 22, 2026
 

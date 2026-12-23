@@ -58,6 +58,6 @@ npm run evals:benchmark    # Five sequential suites, 75 trials
 npm run evals:compare      # Latest benchmark and a compatible baseline
 ```
 
-The dashboard and private scorecards share one grading decision per trial. Keep `.state/` local. GitHub Actions runs offline checks on PRs and limits live evaluations to trusted `main` runs.
+The dashboard and private scorecards share one grading decision per trial. Keep `.state/` local. GitHub Actions runs offline checks on PRs and limits live evaluations to trusted `main` runs. Expand a [failed scenario](docs/testing.md#github-actions) in the job summary to see where it stopped and which attempts reached verification.
 
 See the [scenario list and scoring guide](docs/testing.md) or explore the [architecture and trust boundaries](docs/architecture.md).

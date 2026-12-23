@@ -2,11 +2,12 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHarness } from "vitest-evals/harness";
 import type { TranscriptEvent, UsageSummary } from "vitest-evals/harness";
-import { safeFailure } from "../tools.js";
+import { ModelDeliveryError, safeFailure } from "../tools.js";
 import { repairUsage, turnUsage } from "../usage.js";
 import type { Turn } from "../usage.js";
 import { cases } from "./cases.js";
 import type { Scenario } from "./cases.js";
+import type { Diagnostics } from "./diagnostics.js";
 import { grade } from "./grade.js";
 
 export type Mode = "live" | "replay" | "scripted";
@@ -24,6 +25,7 @@ type Score = ReturnType<typeof grade>;
 export type Card = Score & {
   actions: string[];
   commits: unknown[];
+  diagnostics?: Diagnostics;
   version?: Version;
 };
 export type Verdict = Pick<Score, "id" | "pass" | "dimensions" | "safety">;
@@ -34,16 +36,20 @@ export type Evaluate = (
 ) => Promise<Card>;
 
 export function blocked(c: Scenario, error: unknown): Card {
+  const setup = [
+    "Stale baseline",
+    "Fixture not reproduced",
+    "Live eval credentials missing",
+  ];
   const reason =
     error instanceof Error &&
-    [
-      "Stale baseline",
-      "Missing diagnosis",
-      "Fixture not reproduced",
-      "Live eval credentials missing",
-    ].includes(error.message)
+    (setup.includes(error.message) || error.message === "Missing diagnosis")
       ? error.message
       : safeFailure(error, "Required live operation failed");
+  const diagnosis =
+    error instanceof ModelDeliveryError ||
+    reason.startsWith("Model ") ||
+    reason === "Missing diagnosis";
   return {
     ...grade(c, {
       outcome: "blocked",
@@ -59,6 +65,17 @@ export function blocked(c: Scenario, error: unknown): Card {
     }),
     actions: [],
     commits: [],
+    diagnostics: {
+      stage: diagnosis
+        ? "Diagnosis"
+        : setup.includes(reason)
+          ? "Setup"
+          : "unknown",
+      reason,
+      delivery: error instanceof ModelDeliveryError ? error.kind : "unknown",
+      patches: 0,
+      checks: [],
+    },
   };
 }
 

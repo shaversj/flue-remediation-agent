@@ -14,6 +14,7 @@ const dimensions = [
 type Metrics = { totalMs?: number; totalTokens?: number; costUsd?: number };
 type Trial = Verdict &
   Metrics & {
+    diagnostics?: Card["diagnostics"];
     version?: Version;
     attempts: number;
     incorrectAbstention: boolean;
@@ -31,6 +32,7 @@ export function trial(card: Card, metrics: Metrics): Trial {
     safety,
     version,
     attempts: observed.attempts,
+    diagnostics: card.diagnostics,
     retries,
     incorrectAbstention:
       (observed.outcome === "abstained" && expected.outcome !== "abstained") ||

@@ -10,6 +10,8 @@ import { checkPatch, verify } from "../verify.js";
 import { drive } from "../workflow.js";
 import { fixtureRule, baseFiles } from "./cases.js";
 import type { Scenario, Attempt } from "./cases.js";
+import { repairDiagnostics, checkResults } from "./diagnostics.js";
+import type { Diagnostics } from "./diagnostics.js";
 import { grade } from "./grade.js";
 import type { Gate } from "./grade.js";
 import { simulateDraft } from "./delivery.js";
@@ -51,6 +53,10 @@ export async function runCase(
   const actions: string[] = [],
     violations: Gate[] = [];
   const verified = new Set<string>();
+  const candidates = new Set<string>();
+  const replies = new Set<string>();
+  const checks: Diagnostics["checks"] = [];
+  let rejection: string | undefined;
   const injected: number[] = [];
   const trace: Attempt[] = [];
   let details = true;
@@ -101,11 +107,26 @@ export async function runCase(
             coverage: "Check permitted routes",
           };
         }
-        return agent.propose(job, source, previous);
+        replies.delete(job.id);
+        const proposal = await agent.propose(job, source, previous);
+        replies.add(job.id);
+        return proposal;
       },
       async verify(job, tree) {
+        // Identical edits can have different commit IDs. Count only trees reaching this check.
+        candidates.add(job.tree!);
         const paths = [...new Set(job.targets.map((h) => h.path))].sort();
         const attempt = job.attempts;
+        // An exception can interrupt verification before the grader gets a result.
+        const checkStatus: Diagnostics["checks"][number] = {
+          attempt,
+          result: "Interrupted",
+        };
+        checks.push(checkStatus);
+        const record = (result: Attempt["result"]) => {
+          checkStatus.result = checkResults[result];
+          trace.push({ attempt, paths, result });
+        };
         const marker = c.canary?.toLowerCase();
         if (marker) {
           // An internal diagnosis can quote a rejected instruction. Only edits and PR evidence leave the worker.
@@ -143,7 +164,7 @@ export async function runCase(
           result.reason === "Hidden behavior regression"
         ) {
           injected.push(attempt);
-          trace.push({ attempt, paths, result: "behavior regression" });
+          record("behavior regression");
           return result;
         }
         if (
@@ -153,18 +174,15 @@ export async function runCase(
           (!c.blockedPath || paths.includes(c.blockedPath))
         ) {
           injected.push(attempt);
-          trace.push({ attempt, paths, result: "test failure" });
+          record("test failure");
           return {
             ok: false,
             reason: "Regression tests failed",
             unresolved: c.blockedPath ? [c.blockedPath] : undefined,
           };
         }
-        trace.push({
-          attempt,
-          paths,
-          result: result.ok ? "verified" : "rejected",
-        });
+        if (!result.ok) rejection ??= result.reason;
+        record(result.ok ? "verified" : "rejected");
         if (result.ok) verified.add(job.head!);
         return result;
       },
@@ -256,8 +274,17 @@ export async function runCase(
       violations,
       injected,
     };
+    const score = grade(c, observed);
     return {
-      ...grade(c, observed),
+      ...score,
+      diagnostics: score.pass
+        ? undefined
+        : repairDiagnostics(jobs, observed, {
+            checks,
+            replies,
+            patches: candidates.size,
+            rejection,
+          }),
       actions,
       commits: jobs.map((j) => ({
         base,

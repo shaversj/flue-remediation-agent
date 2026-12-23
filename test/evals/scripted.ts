@@ -12,6 +12,7 @@ export async function replay(
     | "outage"
     | "undelivered patch"
     | "lost reply"
+    | "third proposal timeout"
     | "missing decision"
     | "patch rejection"
     | "abstain"
@@ -78,6 +79,8 @@ export async function replay(
           }));
         },
         async propose(job) {
+          if (fault === "third proposal timeout" && job.attempts === 3)
+            throw Error("Model timed out");
           if (fault === "undelivered patch")
             throw new ModelDeliveryError("transient");
           if (fault === "lost reply") throw Error("Model process exited");

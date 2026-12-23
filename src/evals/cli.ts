@@ -21,6 +21,7 @@ import {
 } from "./benchmark.js";
 import type { Assertion, Summary } from "./benchmark.js";
 import { cases } from "./cases.js";
+import { failureSummary } from "./diagnostics.js";
 import type { Card, Mode } from "./reporting.js";
 
 process.umask(0o077);
@@ -218,6 +219,11 @@ function run() {
       );
     }
     print(summary, previous?.base);
+    if (process.env.GITHUB_STEP_SUMMARY)
+      appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        failureSummary(suites.flat()),
+      );
     if (reportErrors.length) {
       console.error(reportErrors.join("\n"));
       if (process.env.GITHUB_STEP_SUMMARY)
