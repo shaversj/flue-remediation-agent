@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Archive } from "./archive.js";
 import type { Tree } from "./container.js";
+import { remaining, RepositoryTimeout } from "./deadline.js";
 import type { Ledger, Job } from "./state.js";
 import type { Proposal } from "./tools.js";
 import { Abstention, ModelDeliveryError, edit, safeFailure } from "./tools.js";
@@ -67,18 +68,28 @@ function failed(ledger: Ledger, j: Job, problem: Verification) {
   }
   ledger.save(j);
 }
-export async function drive(ledger: Ledger, api: Services) {
+export function pendingDraft(j: Job) {
+  return (
+    j.phase === "waiting" ||
+    (j.phase === "publish" && !!(j.pr || j.intent || j.published))
+  );
+}
+export type Pass = "drafts" | "work";
+export async function drive(ledger: Ledger, api: Services, pass?: Pass) {
+  let ok = true;
   const done = new Set<string>();
   for (;;) {
+    remaining();
     const jobs = ledger.jobs();
     const job = jobs.find(
       (j) =>
         !done.has(j.id) &&
+        (!pass || pendingDraft(j) === (pass === "drafts")) &&
         ["queued", "generating", "verify", "publish", "waiting"].includes(
           j.phase,
         ),
     );
-    if (!job) return;
+    if (!job) return ok;
     done.add(job.id);
     if (job.dependsOn) {
       const parent = jobs.find((j) => j.id === job.dependsOn);
@@ -88,6 +99,7 @@ export async function drive(ledger: Ledger, api: Services) {
           ["blocked", "exhausted", "review"].includes(parent.phase)
         ) {
           job.phase = "blocked";
+          ok = false;
           job.last = "Draft replacement unconfirmed";
           ledger.save(job);
         }
@@ -100,6 +112,7 @@ export async function drive(ledger: Ledger, api: Services) {
 
     try {
       while (true) {
+        remaining();
         if (job.unavailableUntil && Date.now() >= job.unavailableUntil) {
           job.phase = "blocked";
           job.last = "Provider recovery deadline passed";
@@ -122,20 +135,23 @@ export async function drive(ledger: Ledger, api: Services) {
           typeof api.testRoots === "function"
             ? api.testRoots(job)
             : api.testRoots;
-        if (job.phase === "generating") {
-          // The reservation survived a crash, but there is no failed check.
-          job.phase = job.attempts >= 3 ? "exhausted" : "queued";
-          job.last = "Interrupted generation";
-          save();
-          if (job.attempts >= 3) break;
-        }
         const allowed = job.targets.map((t) => t.path);
-        if (job.phase === "queued") {
-          job.attempts++;
-          job.phase = "generating";
-          job.failureStage = undefined;
-          job.delivery = undefined;
-          save();
+        if (job.phase === "queued" || job.phase === "generating") {
+          if (job.attempts >= 3) {
+            job.last =
+              job.phase === "generating"
+                ? "Interrupted generation"
+                : "Repair budget exhausted";
+            job.phase = "exhausted";
+            save();
+            break;
+          }
+          if (job.phase === "generating") {
+            // The reservation survived a crash, but there is no failed check.
+            job.phase = "queued";
+            job.last = "Interrupted generation";
+            save();
+          }
           let previous: Tree | undefined;
           if (job.failedHead) {
             const candidate = api.git.tree(job.failedHead);
@@ -149,6 +165,12 @@ export async function drive(ledger: Ledger, api: Services) {
                 .map((path) => [path, candidate[path]]),
             );
           }
+          remaining();
+          job.attempts++;
+          job.phase = "generating";
+          job.failureStage = undefined;
+          job.delivery = undefined;
+          save();
           generation = "propose";
           const p = await api.propose(job, base, previous);
           generation = "validate";
@@ -178,6 +200,7 @@ export async function drive(ledger: Ledger, api: Services) {
           job.phase = "publish";
           save();
         }
+        remaining();
         const status = await api.publish(job, save);
         job.unavailableUntil = undefined;
         if (status === "failed") {
@@ -185,7 +208,7 @@ export async function drive(ledger: Ledger, api: Services) {
             ok: false,
             reason: "Required draft CI failed",
           });
-          if (job.attempts >= 3) break;
+          if (job.attempts >= 3 || pass === "drafts") break;
           continue;
         }
         job.phase = status;
@@ -194,6 +217,11 @@ export async function drive(ledger: Ledger, api: Services) {
         break;
       }
     } catch (error) {
+      // A definitive child outcome still governs the reservation at the deadline.
+      // Other interrupted operations resume from the last committed state.
+      if (error instanceof RepositoryTimeout) throw error;
+      if (generation !== "propose") remaining();
+      ok = false;
       // Keep interrupted publication replayable. Never journal arbitrary provider errors.
       if (
         checkingEligibility ||
@@ -223,5 +251,6 @@ export async function drive(ledger: Ledger, api: Services) {
           : safeFailure(error, fallback);
       save();
     }
+    if (job.phase === "blocked" || job.phase === "exhausted") ok = false;
   }
 }

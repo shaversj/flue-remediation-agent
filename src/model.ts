@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { remaining } from "./deadline.js";
 import type { Tree } from "./container.js";
 import {
   ModelConfigurationError,
@@ -104,20 +105,24 @@ export function createModel({
 
   // Keep credentials in the parent closure. Filter even inactive and overridden
   // keys, but only pass the selected credential across the process boundary.
-  const secrets = [
-    ...protectedValues,
-    ...providerKeys.flatMap((name) => [env[name]?.trim(), file[name]?.trim()]),
-  ].filter((s): s is string => !!s);
+  const providerSecrets = providerKeys
+    .flatMap((name) => [env[name]?.trim(), file[name]?.trim()])
+    .filter((s): s is string => !!s);
+  // The installation can refresh credentials during a long batch.
+  const secrets = () => [
+    ...providerSecrets,
+    ...protectedValues.filter(Boolean),
+  ];
 
   return {
     selection,
     source(files: Tree, roots: string[], testRoots?: string[]) {
-      return sourceView(files, roots, secrets, testRoots);
+      return sourceView(files, roots, secrets(), testRoots);
     },
     async ask(req: Request, collect?: Collect) {
       const input = JSON.stringify(req);
       if (
-        secrets.some((s) => input.includes(s)) ||
+        secrets().some((s) => input.includes(s)) ||
         req.targets.some((t) => !Object.hasOwn(req.files, t.path))
       )
         throw Error("Missing approved model input");
@@ -126,7 +131,7 @@ export function createModel({
         { FLUE_MODEL: specifier, [keyName]: key },
         collect,
       );
-      return readDecision(response, req, secrets);
+      return readDecision(response, req, secrets());
     },
   } as const;
 }
@@ -145,7 +150,7 @@ async function exchange(
       cwd,
       env: { PATH: process.env.PATH, HOME: cwd, ...credentials },
       stdio: ["ignore", "ignore", "ignore", "ipc"],
-      timeout: 180000,
+      timeout: remaining(180000),
       killSignal: "SIGKILL",
     });
     const response = await new Promise<unknown>((resolve, reject) => {

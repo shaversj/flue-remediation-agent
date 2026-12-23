@@ -1,20 +1,38 @@
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi, onTestFinished } from "vitest";
 import { Archive } from "../src/archive.js";
 import * as config from "../src/config.js";
-import { semgrepImage } from "../src/container.js";
 import * as gh from "../src/github.js";
 import * as intake from "../src/intake.js";
 import { createModel } from "../src/model.js";
 import * as rules from "../src/rules.js";
 import * as semgrep from "../src/semgrep.js";
-import { Ledger } from "../src/state.js";
+import { Ledger, Store, directory } from "../src/state.js";
 import * as verify from "../src/verify.js";
 import { ModelDeliveryError } from "../src/tools.js";
-import { run } from "../src/worker.js";
+import { run, policyDigest } from "../src/worker.js";
 
+function mockApp(c: config.Config) {
+  vi.spyOn(config, "readConfig").mockReturnValue(c);
+  vi.spyOn(config, "appFor").mockResolvedValue({
+    bot: c.bot,
+    actions: false,
+    missing: { inspect: [], verify: [], publish: [] },
+    access: async () => ({ reader: async () => "reader" }),
+  });
+}
+function openLedger(c: config.Config) {
+  const store = new Store();
+  return Object.assign(store.ledger(c), { close: () => store.close() });
+}
 it("blocks a queued job before sending source when the configured model changes", async () => {
   const root = process.cwd(),
     mask = process.umask();
@@ -23,9 +41,9 @@ it("blocks a queued job before sending source when the configured model changes"
     ...JSON.parse(readFileSync("docs/worker.example.json", "utf8")),
     mode: "verify",
     sourceApproved: true,
+    checksApproved: true,
     approvedProviders: ["minimax", "openai"],
   });
-  const scoped = ".state/" + rules.digest(c.repo).slice(0, 16) + "/verify";
   const model = createModel({
     file: { MINIMAX_API_KEY: "model-key" },
     env: {},
@@ -33,13 +51,12 @@ it("blocks a queued job before sending source when the configured model changes"
   try {
     process.chdir(dir);
     vi.spyOn(console, "log").mockImplementation(() => {});
+    mockApp(c);
     vi.spyOn(config, "load").mockReturnValue({
       config: c,
       model,
       token: "test",
       api: "test",
-      reader: "reader",
-      writer: undefined,
     });
     vi.spyOn(intake, "client").mockReturnValue({
       scans: async () => [],
@@ -48,7 +65,7 @@ it("blocks a queued job before sending source when the configured model changes"
     const base = vi.fn(async () => "same");
     vi.spyOn(gh, "github").mockReturnValue({ base, publish: vi.fn() });
     const ask = vi.spyOn(model, "ask");
-    const ledger = new Ledger(scoped);
+    const ledger = openLedger(c);
     try {
       ledger.ingest("previous", [
         {
@@ -57,7 +74,7 @@ it("blocks a queued job before sending source when the configured model changes"
           scan: "previous",
           snapshot: "pinned",
           component: c.components[0].name,
-          policy: rules.digest(JSON.stringify([c, semgrepImage])),
+          policy: policyDigest(c),
           model: "openai/gpt-5.4-mini",
           targets: [
             {
@@ -78,7 +95,7 @@ it("blocks a queued job before sending source when the configured model changes"
     await run();
     expect(ask).not.toHaveBeenCalled();
     expect(base).not.toHaveBeenCalled();
-    const saved = new Ledger(scoped);
+    const saved = openLedger(c);
     try {
       expect(saved.jobs()).toMatchObject([
         { phase: "blocked", attempts: 0, last: "Stale base, issue or policy" },
@@ -101,9 +118,9 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
     ...JSON.parse(readFileSync("docs/worker.example.json", "utf8")),
     mode,
     sourceApproved: mode === "verify",
+    checksApproved: mode === "verify",
     approvedProviders: ["minimax", "openai"],
   });
-  const scoped = ".state/" + rules.digest(c.repo).slice(0, 16) + "/" + mode;
   onTestFinished(() => {
     process.chdir(root);
     process.umask(mask);
@@ -113,8 +130,7 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
   if (multiple)
     c.components.push({ ...c.components[0], name: "other", root: "other/" });
   process.chdir(dir);
-  const ledger = new Ledger(scoped);
-  const git = new Archive(scoped);
+  const git = new Archive(directory(c));
   const target = {
     path: "src/query.js",
     line: 1,
@@ -129,7 +145,6 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
     ...Object.fromEntries(hits.map((h) => [h.path, "unsafe()"])),
     "src/private.js": 'const password="synthetic_secret"',
   });
-  ledger.close();
   const issues = [...hits.map((h) => h.path), "src/private.js"].map(
     (filePath, n) => ({
       id: "finding" + n,
@@ -154,13 +169,12 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
     },
     env: {},
   });
+  mockApp(c);
   vi.spyOn(config, "load").mockReturnValue({
     config: c,
     token: "pro-token",
     api: "read-api",
     model: mode === "inspect" ? undefined : model,
-    reader: "read-token",
-    writer: undefined,
   });
   vi.spyOn(Archive.prototype, "fetch").mockImplementation(() => {});
   const publish = vi.fn();
@@ -227,7 +241,6 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
     checks,
     base,
     publish,
-    scoped,
     c,
     advance(id: string, commit = base) {
       scanId = id;
@@ -237,7 +250,7 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
   };
 }
 it("picks up a completed scan and verifies one repair automatically without a publisher", async () => {
-  const { ask, scan, getIssues, checks, base, publish, scoped, advance } =
+  const { ask, scan, getIssues, checks, base, publish, c, advance } =
     scanFixture();
   await run();
   await run();
@@ -248,7 +261,7 @@ it("picks up a completed scan and verifies one repair automatically without a pu
   advance("10");
   getIssues.mockResolvedValue([]);
   await run();
-  const saved = new Ledger(scoped);
+  const saved = openLedger(c);
   try {
     expect(saved.jobs()).toMatchObject([
       { phase: "verified", attempts: 1, base, model: "openai/gpt-5.4-mini" },
@@ -265,7 +278,7 @@ it("picks up a completed scan and verifies one repair automatically without a pu
 it.each([true, false])(
   "records failed diagnoses once and completes any healthy work (mixed=%s)",
   async (mixed) => {
-    const { ask, checks, publish, scoped, advance } = scanFixture(mixed);
+    const { ask, checks, publish, c, advance } = scanFixture(mixed);
     const ingest = vi.spyOn(Ledger.prototype, "ingest");
     ask.mockRejectedValueOnce(new ModelDeliveryError("transient"));
     await expect(run()).rejects.toThrow("Intake blocked");
@@ -280,7 +293,7 @@ it.each([true, false])(
     advance("9");
     await run();
     expect(checks).toHaveBeenCalledTimes(mixed ? 2 : 1);
-    const saved = new Ledger(scoped);
+    const saved = openLedger(c);
     try {
       expect(saved.seen("8")).toBe(true);
       expect(saved.jobs().every((j) => j.phase === "verified")).toBe(true);
@@ -291,7 +304,7 @@ it.each([true, false])(
   },
 );
 it("requires a newly reproduced scan before resuming a transient proposal with the original diagnosis", async () => {
-  const { ask, checks, advance, scoped } = scanFixture();
+  const { ask, checks, advance, c } = scanFixture();
   const normal = ask.getMockImplementation()!;
   ask
     .mockImplementationOnce(normal)
@@ -307,7 +320,7 @@ it("requires a newly reproduced scan before resuming a transient proposal with t
   expect(ask.mock.calls[2][0].diagnosis).toEqual(
     ask.mock.calls[1][0].diagnosis,
   );
-  const saved = new Ledger(scoped);
+  const saved = openLedger(c);
   try {
     expect(saved.jobs()).toMatchObject([
       { phase: "verified", attempts: 1, scan: "9" },
@@ -322,4 +335,106 @@ it("keeps inspect free of model and publication calls", async () => {
   expect(scan).toHaveBeenCalledOnce();
   expect(ask).not.toHaveBeenCalled();
   expect(publish).not.toHaveBeenCalled();
+});
+
+it("uses only this repository and mode's scan association report", async () => {
+  const { c, ask, advance } = scanFixture(false, "inspect");
+  c.components = [];
+  for (const dir of [
+    ".state",
+    directory({ ...c, mode: "verify" }),
+    directory({ ...c, repo: "another/service" }),
+  ]) {
+    mkdirSync(join(dir, "reports"), { recursive: true });
+    writeFileSync(join(dir, "reports/8.json"), "invalid report");
+  }
+  expect(await run()).toBe(true);
+  advance("9");
+  mkdirSync(join(directory(c), "reports"), { recursive: true });
+  writeFileSync(join(directory(c), "reports/9.json"), "invalid report");
+  await expect(run()).rejects.toThrow("Intake blocked");
+  const db = openLedger(c);
+  try {
+    expect(db.seen("8")).toBe(true);
+    expect(db.seen("9")).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+  } finally {
+    db.close();
+  }
+});
+
+it.each(["different/repo", "example/service"])(
+  "never runs a stored publishing policy for %s when an inspection file is explicitly selected",
+  async (repo) => {
+    const { c } = scanFixture(false, "inspect");
+    const store = new Store();
+    try {
+      store.configure({
+        ...c,
+        repo,
+        mode: "publish",
+        sourceApproved: true,
+        checksApproved: true,
+        protectedHandoff: true,
+        isolatedCI: true,
+      });
+    } finally {
+      store.close();
+    }
+    vi.stubEnv("REMEDIATION_CONFIG", "explicit.json");
+    try {
+      await expect(run()).rejects.toThrow();
+      expect(config.appFor).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+it("keeps the manual bootstrap unscheduled even if a file was copied from an enabled worker", async () => {
+  const { c } = scanFixture(false, "inspect");
+  c.scheduled = true;
+  await run();
+  const store = new Store();
+  try {
+    expect(store.repositoryIds(true)).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+it("keeps completed diagnosis groups if the next component uses the remaining time", async () => {
+  const { ask, c } = scanFixture(true);
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const normal = ask.getMockImplementation()!;
+  ask.mockImplementationOnce(normal).mockImplementationOnce(async () => {
+    now = c.runMinutes * 60000 + 10;
+    throw Error("Model timed out");
+  });
+  await expect(run()).rejects.toThrow();
+  const first = openLedger(c);
+  try {
+    expect(first.seen("8")).toBe(false);
+    expect(first.jobs()).toMatchObject([
+      { component: "service", phase: "queued" },
+    ]);
+  } finally {
+    first.close();
+  }
+  await run();
+  const resumed = openLedger(c);
+  try {
+    expect(resumed.skipped("8")?.map((s) => s.id)).toEqual(["finding2"]);
+    expect(resumed.jobs().map((j) => j.phase)).toEqual([
+      "verified",
+      "verified",
+    ]);
+    expect(
+      ask.mock.calls.filter(
+        ([r]) => !r.diagnosis && r.targets[0].path === "src/query.js",
+      ),
+    ).toHaveLength(1);
+  } finally {
+    resumed.close();
+  }
 });

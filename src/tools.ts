@@ -79,8 +79,8 @@ export function safeFailure(error: unknown, fallback: string) {
     : fallback;
 }
 
-const sensitive =
-  /-----BEGIN .*PRIVATE KEY|(?:api[_-]?key|secret|token|password)["']?\s*[:=]\s*["'`][^"'`]{4,}|(?:gh[pousr]_|github_pat_|sk-)[\w-]{10,}|Bearer\s+\S{8,}/i;
+export const sensitive =
+  /-----BEGIN .*PRIVATE KEY|(?:api[_-]?key|secret|token|password)["']?\s*[:=]\s*["'`][^"'`]{4,}|(?:gh[pousr]_|github_pat_|\bsk-)[\w-]{10,}|Bearer\s+\S{8,}/i;
 export function safeText(text: string, secrets: string[], label = "evidence") {
   if (
     !text.trim() ||
@@ -124,7 +124,8 @@ export function sourceView(
         sourcePath(p, testRoots) &&
         roots.some((r) => p.startsWith(r)) &&
         s.length <= 250000 &&
-        !sensitive.test(p + s) &&
+        !sensitive.test(p) &&
+        !sensitive.test(s) &&
         !secrets.some((key) => key && s.includes(key)),
     ),
   );

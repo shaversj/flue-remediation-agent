@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { Ledger } from "../src/state.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { within, RepositoryTimeout } from "../src/deadline.js";
+import { Store } from "../src/state.js";
 import { Archive } from "../src/archive.js";
 import { Abstention, ModelDeliveryError } from "../src/tools.js";
 import { drive } from "../src/workflow.js";
@@ -13,10 +14,17 @@ afterEach(() => {
   for (const dir of dirs.splice(0))
     rmSync(dir, { recursive: true, force: true });
 });
+function openLedger(dir: string) {
+  const store = new Store(dir);
+  return Object.assign(
+    store.ledger({ repo: "owner/project", mode: "publish" }),
+    { close: () => store.close() },
+  );
+}
 function setup(n = 1) {
   const dir = mkdtempSync(join(tmpdir(), "workflow-"));
   dirs.push(dir);
-  const ledger = new Ledger(dir);
+  const ledger = openLedger(dir);
   const git = new Archive(dir);
   const targets = Array.from({ length: n }, (_, i) => ({
     id: String(i),
@@ -68,7 +76,7 @@ function setup(n = 1) {
 }
 it("persists an immutable patch, and replay costs nothing", async () => {
   const { ledger, git, dir, seed, api } = setup();
-  expect(() => new Ledger(dir)).toThrow();
+  expect(() => openLedger(dir)).toThrow();
   api.publish = async (j) => {
     j.deadline = 123;
     return "waiting";
@@ -77,7 +85,7 @@ it("persists an immutable patch, and replay costs nothing", async () => {
   const [job] = ledger.jobs();
   expect(git.tree(job.head!)).toEqual({ "0.js": "done" });
   ledger.close();
-  const restart = new Ledger(dir);
+  const restart = openLedger(dir);
   restart.ingest("again", [seed]);
   api.propose = async () => {
     throw Error("unexpected regeneration");
@@ -155,7 +163,7 @@ it("resumes independent work without spending another attempt on pending CI", as
   };
   await drive(ledger, api);
   ledger.close();
-  const resumed = new Ledger(dir);
+  const resumed = openLedger(dir);
   resumed.ingest("late", [
     { ...seed, scan: "late", targets: [{ ...seed.targets[0], id: "later" }] },
   ]);
@@ -316,7 +324,7 @@ it("releases just the undelivered proposal, then resumes once on a fresh matchin
   const [original] = ledger.jobs();
   ledger.close();
   for (let i = 0; i < 2; i++) {
-    const db = new Ledger(dir);
+    const db = openLedger(dir);
     await drive(db, api);
     expect(db.jobs()).toMatchObject([
       {
@@ -331,7 +339,7 @@ it("releases just the undelivered proposal, then resumes once on a fresh matchin
   }
   expect(calls).toHaveLength(2);
   expect(published).toBe(0);
-  const db = new Ledger(dir);
+  const db = openLedger(dir);
   for (const change of [
     { model: "other" },
     { policy: "other" },
@@ -522,4 +530,107 @@ it("requires evidence of both failed checks before splitting an older job", asyn
     { phase: "review", attempts: 3, targets: job.targets },
   ]);
   ledger.close();
+});
+it("defers a failed draft's next generation until the repair pass", async () => {
+  const { ledger, api } = setup();
+  api.publish = async () => "waiting";
+  await drive(ledger, api);
+  api.publish = async () => "failed";
+  await drive(ledger, api, "drafts");
+  expect(ledger.jobs()).toMatchObject([
+    { phase: "queued", attempts: 1, failedChecks: 1 },
+  ]);
+  api.publish = async () => "review";
+  await drive(ledger, api, "work");
+  expect(ledger.jobs()).toMatchObject([{ phase: "review", attempts: 2 }]);
+  ledger.close();
+});
+it("keeps a verified candidate for the next pass when verification consumed the budget", async () => {
+  const { ledger, dir, api } = setup();
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const publish = vi.fn(api.publish);
+  api.publish = publish;
+  api.verify = async () => {
+    now = 1001;
+    return { ok: true, reason: "verified" };
+  };
+  try {
+    await expect(
+      within(1000, () => drive(ledger, api, "work")),
+    ).rejects.toBeInstanceOf(RepositoryTimeout);
+    expect(publish).not.toHaveBeenCalled();
+    expect(ledger.jobs()).toMatchObject([{ phase: "publish", attempts: 1 }]);
+  } finally {
+    clock.mockRestore();
+    ledger.close();
+  }
+  const restored = openLedger(dir);
+  try {
+    await drive(restored, api, "work");
+    expect(restored.jobs()).toMatchObject([{ phase: "review", attempts: 1 }]);
+    expect(publish).toHaveBeenCalledOnce();
+  } finally {
+    restored.close();
+  }
+});
+
+it("never reserves a fourth attempt even when a restored job is incorrectly queued", async () => {
+  const { ledger, api } = setup();
+  try {
+    ledger.save({ ...ledger.jobs()[0], attempts: 3 });
+    api.propose = vi.fn(api.propose);
+    await drive(ledger, api);
+    expect(api.propose).not.toHaveBeenCalled();
+    expect(ledger.jobs()).toMatchObject([{ attempts: 3, phase: "exhausted" }]);
+  } finally {
+    ledger.close();
+  }
+});
+
+it.each([
+  [new ModelDeliveryError("transient"), 0],
+  [Error("Model timed out"), 1],
+] as const)(
+  "journals a known proposal outcome at the repository deadline (%s)",
+  async (error, attempts) => {
+    const { ledger, api } = setup();
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const propose = vi.fn(async () => {
+      now = 1100;
+      throw error;
+    });
+    api.propose = propose;
+    try {
+      await expect(
+        within(1000, () => drive(ledger, api)),
+      ).rejects.toBeInstanceOf(RepositoryTimeout);
+      expect(ledger.jobs()).toMatchObject([
+        { phase: "blocked", attempts, failureStage: "propose" },
+      ]);
+      await drive(ledger, api);
+      expect(propose).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+      ledger.close();
+    }
+  },
+);
+
+it("does not charge generation when the previous candidate cannot be read", async () => {
+  const { ledger, api } = setup();
+  try {
+    ledger.save({
+      ...ledger.jobs()[0],
+      failedHead: "d".repeat(40),
+      attempts: 1,
+    });
+    api.propose = vi.fn(api.propose);
+    await drive(ledger, api);
+    expect(api.propose).not.toHaveBeenCalled();
+    expect(ledger.jobs()).toMatchObject([{ attempts: 1, phase: "blocked" }]);
+  } finally {
+    ledger.close();
+  }
 });

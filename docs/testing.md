@@ -18,6 +18,10 @@ Build first. Live evals require the root credentials, pinned Docker images and a
 
 For an offline check of the whole reporting pipeline, run `npm run evals:benchmark -- --scripted`. Run it twice to test comparison, then use `npm run evals:compare -- --scripted` and `npm run evals:report -- --scripted`. These commands use scripted responses and simulated scans. Keep these measurements separate from live agent performance.
 
+## Repository integration
+
+Run `npm test -- test/state.test.ts test/connect.test.ts test/app.test.ts test/schedule.test.ts test/worker.test.ts test/workflow.test.ts test/github.test.ts` for the focused offline checks. Temporary databases cover identical IDs, rollback, legacy locks, inconsistent backups, repeated imports and preservation of PR and retry state. Synthetic responses cover project matching, untrusted suggestions, permission gaps, repository name reuse, token expiry and revocation. A simulated clock tests the two-pass order, partial scan recovery and attempt accounting at the deadline. Delivery tests cover mixed CI outcomes, lost responses, human reversals and a single review request. Keep the live worker stopped during a real import and follow the [migration checklist](setup.md#migrate-an-existing-worker).
+
 ## Model compatibility
 
 Run `npm test -- test/providers.test.ts test/model-tools.test.ts` to check model selection and tool handling offline. Selection tests cover every model ID in the pinned catalogs. Tool-call tests use one [example per provider](setup.md#choose-a-model) and simulate HTTP responses for `diagnose` and `submit_patch`. They verify the requested model, the tools sent and the decisions Flue returns. Offline HTTP stubs also exercise a rejected key, recovery after a rate limit and exhaustion of Flue’s three transient retries. The worker tests cover interrupted generations, scan replay, verification recovery and splitting after failed checks.

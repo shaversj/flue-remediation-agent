@@ -1,6 +1,10 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { github, checkStatus } from "../src/github.js";
 import type { Request } from "../src/github.js";
+import { Store } from "../src/state.js";
 import type { Job } from "../src/state.js";
 import type { Config } from "../src/config.js";
 import type { Archive } from "../src/archive.js";
@@ -18,6 +22,8 @@ const cfg = {
   repo: "a/b",
   branch: "main",
   mode: "publish",
+  sourceApproved: true,
+  checksApproved: true,
   isolatedCI: true,
   protectedHandoff: true,
   draftChecks: [],
@@ -66,7 +72,15 @@ it("accepts only the current provider, workflow, attempt, event and revision", (
   expect(evaluate([run], [{ ...proof, conclusion: "failure" }])).toBe("failed");
 });
 function simulation() {
-  const j = { id: "repair", base, head, tree, attempts: 1 } as Job;
+  const j = {
+    id: "repair",
+    repo: cfg.repo,
+    phase: "publish",
+    base,
+    head,
+    tree,
+    attempts: 1,
+  } as Job;
   const state = {
     tip: "",
     draft: true,
@@ -174,20 +188,18 @@ function simulation() {
         : { total_count: 1, workflow_runs: [run] };
     throw Error("Unexpected request " + path);
   };
-  const go = (options: Partial<Config> = {}, body = "evidence") =>
+  const go = (
+    options: Partial<Config> = {},
+    body = "evidence",
+    job = j,
+    save: () => void = () => {},
+  ) =>
     github(
       { ...cfg, ...options },
       archive,
-      "reader",
-      "writer",
+      { reader: async () => "reader", writer: async () => "writer" },
       request,
-    ).publish(
-      j,
-      body,
-      "dev",
-      () => {},
-      async () => !state.stale,
-    );
+    ).publish(job, body, "dev", save, async () => !state.stale);
   return { j, state, writes, go };
 }
 it("blocks untrusted workflows, absent policy and a stale base before pushing", async () => {
@@ -199,11 +211,26 @@ it("blocks untrusted workflows, absent policy and a stale base before pushing", 
   expect(writes).toEqual([]);
 });
 it("sends one request with explicit no-check policy even after response loss", async () => {
-  const { state, writes, go } = simulation();
+  const { state, writes, go, j } = simulation();
   state.loseRequest = true;
-  await expect(go()).rejects.toThrow();
-  expect(await go()).toBe("review");
-  expect(writes).toEqual(["push", "draft", "ready", "request"]);
+  const dir = mkdtempSync(join(tmpdir(), "review-restart-"));
+  let store = new Store(dir);
+  try {
+    await expect(
+      go({}, "evidence", j, () => store.ledger(cfg).save(j)),
+    ).rejects.toThrow("lost");
+    store.close();
+    store = new Store(dir);
+    const [saved] = store.ledger(cfg).jobs();
+    expect(saved).toMatchObject({ intent: "request", pr: 3, attempts: 1 });
+    expect(
+      await go({}, "evidence", saved, () => store.ledger(cfg).save(saved)),
+    ).toBe("review");
+    expect(writes).toEqual(["push", "draft", "ready", "request"]);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 it("honors automatic review requests across a readiness restart", async () => {
   const { state, writes, go } = simulation();
@@ -276,4 +303,44 @@ it("reconciles replacement evidence after a lost response without a second draft
     "ready",
     "request",
   ]);
+});
+it("requires source and isolated check approval even at the publishing boundary", async () => {
+  const { go, writes } = simulation();
+  expect(await go({ sourceApproved: false })).toBe("blocked");
+  expect(await go({ checksApproved: false })).toBe("blocked");
+  expect(writes).toEqual([]);
+});
+
+it.each(["ready", "request", "done"])(
+  "never promotes a draft again after a recorded %s handoff",
+  async (intent) => {
+    const { state, j, writes, go } = simulation();
+    state.loseRequest = intent === "request";
+    state.lostReady = intent === "ready";
+    if (intent === "done") expect(await go()).toBe("review");
+    else await expect(go()).rejects.toThrow("lost");
+    expect(j.intent).toBe(intent);
+    const before = [...writes];
+    state.draft = true;
+    state.requested = false;
+    state.loseRequest = state.lostReady = false;
+    expect(await go()).toBe("blocked");
+    expect(writes).toEqual(before);
+  },
+);
+it("rejects a job from another repository at the delivery boundary", async () => {
+  const { j, writes, go } = simulation();
+  j.repo = "other/repo";
+  expect(await go()).toBe("blocked");
+  expect(writes).toEqual([]);
+});
+it("does not charge draft CI failure before all required jobs have evidence", async () => {
+  const { state, go } = simulation();
+  state.ci = "failure";
+  for (const checks of [
+    [check, { ...check, job: "second" }],
+    [{ ...check, job: "second" }, check],
+  ]) {
+    expect(await go({ draftChecks: checks })).toBe("waiting");
+  }
 });

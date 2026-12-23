@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { remaining } from "./deadline.js";
 import type { Config } from "./config.js";
 import type { Tree } from "./container.js";
 import type { RuleSnapshot } from "./rules.js";
@@ -80,14 +81,15 @@ async function pages<T>(
   } while (cursor);
   return [...results.values()];
 }
-export function client(
-  app: Project,
-  token: string,
-  request: Request = async (path, body) => {
+export function semgrepRequest(token: string) {
+  return async (
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<unknown> => {
     const res = await fetch("https://semgrep.dev/api/" + path, {
-      method: "POST",
+      method: body ? "POST" : "GET",
       redirect: "error",
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(remaining(30000)),
       headers: {
         Authorization: "Bearer " + token,
         "Content-Type": "application/json",
@@ -96,7 +98,82 @@ export function client(
     });
     if (!res.ok) throw Error("Semgrep API unavailable");
     return res.json();
-  },
+  };
+}
+
+const numericId = z
+  .union([z.number().int().positive(), z.string().regex(/^[1-9]\d*$/)])
+  .transform(String);
+export async function findProject(
+  deployment: string,
+  repo: string,
+  branch: string,
+  request: ReturnType<typeof semgrepRequest>,
+) {
+  const base = "v2/deployments/" + id.parse(deployment) + "/projects/";
+  const matches: { id: string; primaryBranchId: string }[] = [];
+  const seen = new Set<string>();
+  let pageToken: string | undefined;
+  do {
+    const page = z
+      .object({
+        pageToken: z.string().nullish(),
+        projects: z.array(
+          z.object({
+            name: z.string(),
+            scmType: z.string(),
+            id: numericId,
+            isSemgrepArchived: z.boolean(),
+            isScmArchived: z.boolean(),
+            primaryBranchId: numericId.nullish(),
+          }),
+        ),
+      })
+      .parse(
+        await request(base + "list", {
+          pageSize: 100,
+          pageToken,
+          filter: { names: [repo], statuses: ["PROJECT_STATUS_SETUP"] },
+        }),
+      );
+    for (const project of page.projects) {
+      if (
+        project.name !== repo ||
+        project.scmType !== "SCM_TYPE_GITHUB" ||
+        project.isSemgrepArchived ||
+        project.isScmArchived
+      )
+        continue;
+      if (!project.primaryBranchId) throw Error("Missing primary branch");
+      matches.push({
+        id: project.id,
+        primaryBranchId: project.primaryBranchId,
+      });
+    }
+    pageToken = page.pageToken || undefined;
+    if (pageToken) {
+      if (seen.has(pageToken) || seen.size >= 1000)
+        throw Error("Incomplete pagination");
+      seen.add(pageToken);
+    }
+  } while (pageToken);
+  if (matches.length !== 1) throw Error("Expected one active Semgrep project");
+  const { id: project, primaryBranchId: branchId } = matches[0];
+  const primary = z
+    .object({ branch: z.object({ id: numericId, name: z.string() }) })
+    .parse(await request(base + project + "/branches/" + branchId)).branch;
+  if (
+    primary.id !== branchId ||
+    ![branch, "refs/heads/" + branch].includes(primary.name)
+  )
+    throw Error("Primary branch mismatch");
+  return { deployment, project, branchId };
+}
+
+export function client(
+  app: Project,
+  token: string,
+  request: Request = semgrepRequest(token),
 ) {
   return {
     async scans() {

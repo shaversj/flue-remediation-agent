@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { remaining } from "./deadline.js";
 import { safePath, executables } from "./container.js";
 import type { Tree } from "./container.js";
 
@@ -48,7 +49,13 @@ export class Archive {
         "http.followRedirects=false",
         ...args,
       ],
-      { env, input, maxBuffer: 64 * 1024 * 1024, timeout: 120000 },
+      {
+        env,
+        input,
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: remaining(120000),
+        killSignal: "SIGKILL",
+      },
     );
     if (result.status !== 0) throw Error("Git operation failed");
     return result.stdout;

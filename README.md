@@ -29,9 +29,16 @@ E06 passes when the worker groups five vulnerable SQLite lookups into **one simu
 3. **Verify and retry.** The targeted findings must disappear without new matches. The build and tests run in isolated containers. Retries start from the original source with scoped feedback from the previous patch. Each issue gets up to three repair attempts, including failed draft CI checks. Flue retries temporary model failures within the request. A confirmed outage before a decision costs no repair attempt.
 4. **Request review.** The draft shows the rationale, changed files, rule IDs, commit and test evidence. The worker waits for required GitHub Actions checks before requesting human review.
 
-## Connect a repository
+## Connect repositories
 
-Installation leaves scheduling and publishing disabled. Follow the [setup guide](docs/setup.md) to configure one repository using the [example configuration](docs/worker.example.json). Start in `inspect` mode. Before using real source with OpenAI or Anthropic, add the provider to the repository’s [approved providers](docs/setup.md#choose-a-model).
+Follow the [setup guide](docs/setup.md#connect-a-repository) to install a GitHub App, configure Semgrep and prepare the local scanner. For an existing worker, [back up and migrate](docs/setup.md#migrate-an-existing-worker) first.
+
+```sh
+npm run connect -- owner/repo
+npm start -- owner/repo
+```
+
+Connection previews suggested components, commands, reviewers and draft checks. New connections pin GitHub’s repository ID and start in **inspect** with scheduling off. Review the [example configuration](docs/worker.example.json) and approve source access, providers and isolated checks before enabling repairs.
 
 | Mode | What the worker does | Sends source to the selected model | Writes to GitHub |
 | --- | --- | --- | --- |
@@ -39,9 +46,9 @@ Installation leaves scheduling and publishing disabled. Follow the [setup guide]
 | `verify` | Generates and tests local fixes | Yes | No |
 | `publish` | Opens verified drafts and requests review | Yes | Yes |
 
-`npm start` processes one cycle and exits. For continuous operation, schedule that command from a trusted directory outside the target repository.
+`npm start` runs the sole repository once. With multiple repositories, pass a name as above or select a [matching configuration file](docs/setup.md#connect-a-repository). `npm run schedule` runs one [scheduled batch](docs/setup.md#rollout) and exits. It checks pending drafts first, then handles enabled repositories one at a time. A host timer supplies the five-minute cadence.
 
-To pause automation, disable the schedule and revoke the publisher token. Preserve the private `.state/` directory so the worker can resume outstanding repairs.
+To pause one repository, apply its settings with `scheduled` set to `false`. Keep the private `.state/` directory, including `remediation.sqlite` and Git archives, across restarts.
 
 ## Evaluate the agent
 

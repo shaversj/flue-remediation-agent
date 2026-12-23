@@ -1,5 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { sign } from "node:crypto";
 import { z } from "zod";
+import { remaining } from "./deadline.js";
 import type { Archive } from "./archive.js";
 import { sha } from "./archive.js";
 import type { Config } from "./config.js";
@@ -125,56 +126,168 @@ const commit = z.object({
   tree: z.object({ sha: z.string() }),
   parents: z.array(z.object({ sha: z.string() })),
 });
-function cli(reader: string, writer?: string): Request {
-  return async (method, path, data) => {
-    const token = method === "GET" ? reader : writer;
-    if (!token) throw Error("GitHub credential unavailable");
-    const result = spawnSync(
-      "gh",
-      [
-        "api",
-        "--hostname",
-        "github.com",
-        "-i",
-        "-X",
-        method,
-        path,
-        ...(data ? ["--input", "-"] : []),
-      ],
-      {
-        encoding: "utf8",
-        input: data ? JSON.stringify(data) : undefined,
-        timeout: 30000,
-        maxBuffer: 12000000,
-        env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
-          GH_TOKEN: token,
-          GH_PROMPT_DISABLED: "1",
-          GH_NO_UPDATE_NOTIFIER: "1",
-        },
-      },
+type Access = { reader: () => Promise<string>; writer?: () => Promise<string> };
+async function api(
+  token: string,
+  method: string,
+  path: string,
+  data?: Record<string, unknown>,
+) {
+  const response = await fetch("https://api.github.com/" + path, {
+    method,
+    redirect: "error",
+    signal: AbortSignal.timeout(remaining(30000)),
+    headers: {
+      Authorization: "Bearer " + token,
+      Accept: "application/vnd.github+json",
+      "Content-Type": "application/json",
+    },
+    body: data && JSON.stringify(data),
+  });
+  if (
+    method === "GET" &&
+    path.includes("/git/ref/heads/codex/") &&
+    response.status === 404
+  )
+    return null;
+  if (!response.ok) throw Error("GitHub API unavailable");
+  return response.json();
+}
+
+const permissions = z.record(z.string(), z.string());
+export async function githubApp(
+  repo: string,
+  id: string,
+  key: string,
+  githubId?: number,
+) {
+  if (!/^[\w-]+$/.test(id) || !/^[\w-]+\/[\w.-]+$/.test(repo))
+    throw Error("Invalid App settings");
+  function jwt() {
+    const now = Math.floor(Date.now() / 1000);
+    const encode = (obj: object) =>
+      Buffer.from(JSON.stringify(obj)).toString("base64url");
+    const input =
+      encode({ alg: "RS256", typ: "JWT" }) +
+      "." +
+      encode({ iat: now - 60, exp: now + 540, iss: id });
+    return (
+      input +
+      "." +
+      sign("RSA-SHA256", Buffer.from(input), key).toString("base64url")
     );
-    if (result.status !== 0) {
-      if (
-        method === "GET" &&
-        path.includes("/git/ref/heads/codex/") &&
-        /^HTTP\/\S+ 404\b/.test(result.stdout)
-      )
-        return null;
-      throw Error("GitHub API unavailable");
-    }
-    const body = result.stdout.replace(/^[\s\S]*?\r?\n\r?\n/, "");
-    return JSON.parse(body);
+  }
+  const installation = z
+    .object({
+      id: z.number().int().positive(),
+      app_slug: z.string().regex(/^[\w-]+$/),
+      suspended_at: z.null(),
+      permissions,
+    })
+    .parse(await api(jwt(), "GET", "repos/" + repo + "/installation"));
+  const read = { contents: "read" };
+  const write = { contents: "write", pull_requests: "write" };
+  const checks = { actions: "read", checks: "read" };
+  function gaps(required: Record<string, string>) {
+    return Object.entries(required).flatMap(([name, level]) => {
+      const has = installation.permissions[name];
+      return has === "write" || has === level ? [] : [name + ":" + level];
+    });
+  }
+  const missing = {
+    inspect: gaps(read),
+    verify: gaps(read),
+    publish: gaps({ ...write, ...checks }),
+  };
+  const actions = gaps({ actions: "read" }).length === 0;
+  const scope = githubId
+    ? { repository_ids: [githubId] }
+    : { repositories: [repo.split("/")[1]] };
+  const installationToken = z.object({
+    token: z.string().min(1),
+    expires_at: z.iso.datetime({ offset: true }),
+    permissions,
+    repositories: z.tuple([
+      z.object({
+        full_name: z.literal(repo),
+        id:
+          githubId === undefined ? z.number().optional() : z.literal(githubId),
+      }),
+    ]),
+  });
+  return {
+    bot: installation.app_slug + "[bot]",
+    missing,
+    actions,
+    async access(
+      mode: Config["mode"] | "connect",
+      protectedValues: string[] = [],
+    ): Promise<Access> {
+      if (missing[mode === "connect" ? "inspect" : mode].length)
+        throw Error("Missing GitHub permissions");
+      const issued = new Set<string>();
+      function credential(requested: Record<string, string>) {
+        let token = "",
+          expires = 0;
+        return async () => {
+          if (expires > Date.now() + 120000) return token;
+          const result = installationToken.parse(
+            await api(
+              jwt(),
+              "POST",
+              "app/installations/" + installation.id + "/access_tokens",
+              { ...scope, permissions: requested },
+            ),
+          );
+          const expiry = Date.parse(result.expires_at);
+          if (
+            expiry <= Date.now() + 120000 ||
+            Object.entries(requested).some(
+              ([name, level]) => result.permissions[name] !== level,
+            ) ||
+            Object.entries(result.permissions).some(
+              ([name, level]) =>
+                requested[name] !== level &&
+                !(name === "metadata" && level === "read"),
+            ) ||
+            issued.has(result.token)
+          )
+            throw Error("Unexpected installation credential");
+          issued.add(result.token);
+          protectedValues.push(result.token);
+          expires = expiry;
+          token = result.token;
+          return token;
+        };
+      }
+      const reader = credential(
+        mode === "publish"
+          ? { ...read, pull_requests: "read", ...checks }
+          : mode === "connect" && actions
+            ? { ...read, actions: "read" }
+            : read,
+      );
+      const writer = mode === "publish" ? credential(write) : undefined;
+      await reader();
+      if (writer) await writer();
+      return { reader, writer };
+    },
+  };
+}
+export function githubRequest({ reader, writer }: Access): Request {
+  return async (method, path, data) => {
+    const credential = method === "GET" ? reader : writer;
+    if (!credential) throw Error("GitHub credential unavailable");
+    return api(await credential(), method, path, data);
   };
 }
 export function github(
   c: Config,
   git: Pick<Archive, "push">,
-  reader: string,
-  writer?: string,
-  request: Request = cli(reader, writer),
+  access: Access,
+  request: Request = githubRequest(access),
 ) {
+  const { reader, writer } = access;
   const repo = "repos/" + c.repo;
   const get = (suffix: string) => request("GET", repo + suffix);
   async function base() {
@@ -214,6 +327,7 @@ export function github(
       "/commits/" + ref + "/check-runs?filter=all&per_page=100",
       "check_runs",
     );
+    const statuses = new Set<Status>();
     for (const spec of c.draftChecks) {
       const runs = await page(
         "/actions/workflows/" +
@@ -226,7 +340,10 @@ export function github(
         "workflow_runs",
       );
       const current = latest(spec, refs, runs);
-      if (!current || current.status !== "completed") return "waiting";
+      if (!current || current.status !== "completed") {
+        statuses.add("waiting");
+        continue;
+      }
       const jobs = await page(
         "/actions/runs/" +
           current.id +
@@ -235,10 +352,12 @@ export function github(
           "/jobs?per_page=100",
         "jobs",
       );
-      const status = checkStatus(spec, ref, refs, runs, checks, jobs);
-      if (status !== "pass") return status;
+      statuses.add(checkStatus(spec, ref, refs, runs, checks, jobs));
+      if (statuses.has("blocked")) return "blocked";
     }
-    return "pass";
+    // A failure can spend an attempt only after every required result is known.
+    if (statuses.has("waiting")) return "waiting";
+    return statuses.has("failed") ? "failed" : "pass";
   }
   async function publish(
     j: Job,
@@ -249,8 +368,11 @@ export function github(
   ): Promise<"review" | "waiting" | "failed" | "blocked"> {
     if (
       c.mode !== "publish" ||
+      j.repo !== c.repo ||
       !writer ||
       writer === reader ||
+      !c.sourceApproved ||
+      !c.checksApproved ||
       !c.isolatedCI ||
       !c.protectedHandoff ||
       !c.draftChecks ||
@@ -261,7 +383,7 @@ export function github(
       return "blocked";
     const branch = "codex/remediation-" + j.id;
     const head = j.head;
-    const record = (intent: string) => {
+    const record = (intent: NonNullable<Job["intent"]>) => {
       j.intent = intent;
       save();
     };
@@ -307,6 +429,12 @@ export function github(
     const declined = (reviews: Awaited<ReturnType<typeof readReviews>>) =>
       reviews.length >= 100 ||
       reviews.some((r) => ["CHANGES_REQUESTED", "DISMISSED"].includes(r.state));
+    // Once readiness was attempted, a draft may reflect a human reversal.
+    // Only reconcile the already-ready PR at the recorded revision.
+    const expectedDraft = !["ready", "request", "done"].includes(
+      j.intent ?? "",
+    );
+    if (!expectedDraft && (!j.pr || actual !== head)) return "blocked";
     if (list.length) {
       j.pr = list[0].number;
       const p = await read();
@@ -314,9 +442,7 @@ export function github(
         declined(await readReviews()) ||
         !owned(p) ||
         p.head.sha !== actual ||
-        (!p.draft &&
-          (!["ready", "request", "done"].includes(j.intent ?? "") ||
-            actual !== head))
+        p.draft !== expectedDraft
       )
         return "blocked";
     }
@@ -324,7 +450,7 @@ export function github(
       if (actual !== (j.published ?? "") || !(await current()))
         return "blocked";
       record("push");
-      git.push(c.repo, head, branch, actual, writer);
+      git.push(c.repo, head, branch, actual, await writer());
     } else if (j.published !== head && j.intent !== "push") return "blocked";
     if ((await tip()) !== head) return "blocked";
     const remote = commit.parse(await get("/git/commits/" + head));
@@ -354,7 +480,8 @@ export function github(
     }
     const path = repo + "/pulls/" + j.pr;
     let pr = await read();
-    if (!owned(pr) || pr.head.sha !== head) return "blocked";
+    if (!owned(pr) || pr.head.sha !== head || pr.draft !== expectedDraft)
+      return "blocked";
     if (pr.body !== body) {
       if (!pr.draft || !(await current()) || (await tip()) !== head)
         return "blocked";
@@ -364,7 +491,7 @@ export function github(
     }
     const matches = (p: z.infer<typeof pull>) =>
       owned(p) && p.body === body && p.head.sha === head;
-    if (!matches(pr)) return "blocked";
+    if (!matches(pr) || pr.draft !== expectedDraft) return "blocked";
     j.replaced = true;
     j.deadline ??= Date.now() + c.timeoutMinutes * 60000;
     save();

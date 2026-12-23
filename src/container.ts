@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { pack } from "tar-stream";
 
+import { remaining } from "./deadline.js";
 export const executables = Symbol("executable paths");
 export type Tree = Record<string, string> & { [executables]?: Set<string> };
 export function safePath(path: string) {
@@ -76,6 +77,7 @@ export async function container(
     "run",
     ...cmd,
   ];
+  timeout = remaining(timeout);
   const child = spawn("docker", args, { env: hostEnv });
   const archive = pack();
   let stdout = "",

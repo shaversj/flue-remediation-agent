@@ -17,6 +17,8 @@ export async function simulateDraft(
     branch: "main",
     bot: "test[bot]",
     mode: "publish",
+    sourceApproved: true,
+    checksApproved: true,
     isolatedCI: true,
     protectedHandoff: true,
     draftChecks: [],
@@ -97,7 +99,12 @@ export async function simulateDraft(
       branch = ref;
     },
   };
-  return github(config, transport, "read", "write", request).publish(
+  return github(
+    config,
+    transport,
+    { reader: async () => "read", writer: async () => "write" },
+    request,
+  ).publish(
     job,
     body,
     "reviewer",

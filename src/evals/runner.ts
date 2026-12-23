@@ -4,7 +4,7 @@ import { eligible, evidence } from "../repair.js";
 import type { repairer } from "../repair.js";
 import type { RuleSnapshot } from "../rules.js";
 import type { Hit } from "../semgrep.js";
-import { Ledger } from "../state.js";
+import { Store } from "../state.js";
 import { Abstention } from "../tools.js";
 import { checkPatch, verify } from "../verify.js";
 import { drive } from "../workflow.js";
@@ -49,7 +49,8 @@ export async function runCase(
     !c.examples.every((x) => hits.some((h) => h.path === x.path))
   )
     throw Error("Fixture not reproduced");
-  const ledger = new Ledger(dir);
+  const store = new Store(dir);
+  const ledger = store.ledger({ repo: "synthetic/eval", mode: "publish" });
   const actions: string[] = [],
     violations: Gate[] = [];
   const verified = new Set<string>();
@@ -299,6 +300,6 @@ export async function runCase(
       })),
     };
   } finally {
-    ledger.close();
+    store.close();
   }
 }

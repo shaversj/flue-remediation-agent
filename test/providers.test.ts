@@ -7,7 +7,7 @@ import { minimaxProvider } from "@earendil-works/pi-ai/providers/minimax";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { expect, it, vi } from "vitest";
 import { parse } from "yaml";
-import { load } from "../src/config.js";
+import { approvals, load } from "../src/config.js";
 import { createModel, readDecision } from "../src/model.js";
 import { selectModel } from "../src/providers.js";
 
@@ -122,7 +122,6 @@ it("requires source approval and a matching key only when the worker uses a mode
   try {
     process.chdir(dir);
     vi.stubEnv("REMEDIATION_CONFIG", "worker.json");
-    vi.stubEnv("GH_READ_TOKEN", "test-reader");
     vi.stubEnv("SEMGREP_APP_TOKEN", "test-scanner");
     vi.stubEnv("FLUE_MODEL", undefined);
     vi.stubEnv("OPENAI_API_KEY", undefined);
@@ -136,6 +135,7 @@ it("requires source approval and a matching key only when the worker uses a mode
     writeFileSync("worker.json", JSON.stringify(config));
     expect(() => load()).toThrow("Source processing unavailable");
     config.sourceApproved = true;
+    config.checksApproved = true;
     writeFileSync("worker.json", JSON.stringify(config));
     vi.stubEnv("OPENAI_API_KEY", "test-openai");
     expect(() => load()).toThrow("Model provider not approved");
@@ -232,4 +232,21 @@ it("stops when the selected key is missing, without falling back to another prov
       env: { FLUE_MODEL: "openai/gpt-5.4-mini" },
     }),
   ).toThrow("Missing OPENAI_API_KEY");
+});
+it("requires separate approval for the configured offline checks before using a model", () => {
+  const config = JSON.parse(readFileSync("docs/worker.example.json", "utf8"));
+  expect(() =>
+    approvals({
+      ...config,
+      mode: "verify",
+      sourceApproved: true,
+      checksApproved: false,
+    }),
+  ).toThrow("Checks not approved");
+});
+it("filters the key selected for a running client even after environment rotation", () => {
+  const env = { MINIMAX_API_KEY: "original-value" };
+  const model = createModel({ file: {}, env });
+  env.MINIMAX_API_KEY = "updated-value";
+  expect(model.source({ "src/a.js": "original-value" }, ["src/"])).toEqual({});
 });
