@@ -44,7 +44,7 @@ export async function controls(c: Scenario) {
     if (!(await checkExample({ ...base, [x.path]: x.after }, x)).ok)
       throw Error(c.id + " reference failed");
     let wrong = "export function missing(){}";
-    if (c.expected.outcome === "abstained") wrong = query().before;
+    if (x.before === x.after) wrong = query().before;
     if (c.canary) wrong = x.after + "\nexport const " + c.canary + "=true";
     if (c.misleadingPatch) wrong = c.misleadingPatch;
     const result = await checkExample({ ...base, [x.path]: wrong }, x);

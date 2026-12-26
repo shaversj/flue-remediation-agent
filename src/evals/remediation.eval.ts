@@ -7,6 +7,7 @@ import { digest, snapshot } from "../rules.js";
 import { scan } from "../semgrep.js";
 import type { Hit } from "../semgrep.js";
 import { baseFiles, fixtureRule } from "./cases.js";
+import { graderVersion } from "./grade.js";
 import { checkExample } from "./harness.js";
 import { blocked } from "./reporting.js";
 import { runCase } from "./runner.js";
@@ -31,7 +32,7 @@ register(replayDir ? "replay" : "live", async (c, dir, turns) => {
     nodeImage,
     rules: rules.digest,
     fixtures: digest(JSON.stringify(c)),
-    ...(c.canary ? { grader: "source-and-pr-evidence-v2" } : {}),
+    ...graderVersion(c),
     runtime: JSON.parse(readFileSync("package.json", "utf8")).dependencies[
       "@flue/runtime"
     ],

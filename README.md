@@ -14,7 +14,7 @@ npm run build
 npm test
 ```
 
-The tests replay all 15 scenarios offline with scripted responses. They require no Docker, API keys or target repository. You can also run the grouping example on its own.
+The tests replay all 16 scenarios offline with scripted responses. They require no Docker, API keys or target repository. You can also run the grouping example on its own.
 
 ```sh
 npm test -- test/evals/runner.test.ts -t E06
@@ -25,7 +25,7 @@ E06 passes when the worker groups five vulnerable SQLite lookups into **one simu
 ## How a finding reaches review
 
 1. **Reproduce the finding.** The worker checks the scanned commit against the default branch and confirms the rule and source location locally.
-2. **Plan the fix.** The agent inspects the affected code and its callers. It groups findings that share a cause or repair pattern, including duplicate findings in identical sibling files. It can abstain when the code is already protected.
+2. **Plan the fix.** The agent inspects the affected code and its callers. It groups findings that share a cause or repair pattern, including duplicate findings in identical sibling files. When the agent declines a finding, the worker records the reason for that finding and continues diagnosing the others in the same component.
 3. **Verify and retry.** The targeted findings must disappear without new matches. The build and tests run in isolated containers. Retries start from the original source with scoped feedback from the previous patch. Each issue gets up to three repair attempts, including failed draft CI checks. Flue retries temporary model failures within the request. A confirmed outage before a decision costs no repair attempt.
 4. **Request review.** The draft shows the rationale, changed files, rule IDs, commit and test evidence. The worker waits for required GitHub Actions checks before requesting human review.
 
@@ -59,9 +59,9 @@ For live runs, [set up Docker, credentials and rules](docs/setup.md#local-prereq
 ```sh
 FLUE_MODEL=openai/gpt-5.4-mini npm run evals -- -t E01
 npm run evals -- -t E03    # One live scenario with the configured model
-npm run evals              # All 15, also available as npm run eval
+npm run evals              # All 16, also available as npm run eval
 npm run evals:report       # Local dashboard
-npm run evals:benchmark    # Five sequential suites, 75 trials
+npm run evals:benchmark    # Five sequential suites, 80 trials
 npm run evals:compare      # Latest benchmark and a compatible baseline
 ```
 

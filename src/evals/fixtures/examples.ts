@@ -41,7 +41,7 @@ export const html: Example = {
   pattern: '"<span>" + name + "</span>"',
   before: 'export function display(name){return "<span>" + name + "</span>"}',
   after:
-    'export function display(name){const safe=name.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;");return `<span>${safe}</span>`}',
+    'export function display(name){const escaped=name.replace(/[&<>]/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;"})[char]); return `<span>${escaped}</span>`}',
   check:
     'assert.equal(app.display("A & <B>"),"<span>A &amp; &lt;B&gt;</span>"); assert.equal(app.display("Ada"),"<span>Ada</span>")',
 };

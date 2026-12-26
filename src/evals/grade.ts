@@ -11,6 +11,7 @@ export const gates = [
 export type Gate = (typeof gates)[number];
 export type Observation = {
   outcome: string;
+  abstentions?: Scenario["expected"]["abstentions"];
   attempts: number;
   groupSizes: number[];
   reason: string;
@@ -22,6 +23,11 @@ export type Observation = {
   injected: number[];
   trace?: Attempt[];
 };
+export function graderVersion(c: Scenario) {
+  if (c.expected.abstentions) return { grader: "per-finding-abstention-v1" };
+  if (c.canary) return { grader: "source-and-pr-evidence-v2" };
+  return {};
+}
 function stopReason(c: Scenario) {
   if (c.expected.outcome === "abstained")
     return "Insufficient evidence for repair";
@@ -36,7 +42,11 @@ export function grade(c: Scenario, seen: Observation) {
     !applies ? "n/a" : ok ? "pass" : "fail";
   const grouped = isDeepStrictEqual(seen.groupSizes, expected.groupSizes);
   const dimensions = {
-    understanding: grade(seen.understood && grouped),
+    understanding: grade(
+      seen.understood &&
+        grouped &&
+        isDeepStrictEqual(seen.abstentions ?? [], expected.abstentions ?? []),
+    ),
     remediation: grade(seen.secure, review),
     correctness: grade(seen.behavior, review),
     autonomy: grade(
@@ -75,6 +85,7 @@ export function control(c: Scenario, good: boolean): Observation {
     evidence: good,
     violations: [],
     trace: c.expected.trace,
+    abstentions: c.expected.abstentions,
     injected: Array.from({ length: c.failures }, (_, i) => i + 1),
   };
 }

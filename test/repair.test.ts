@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createModel } from "../src/model.js";
-import { repairer } from "../src/repair.js";
+import { createModel, readDecision } from "../src/model.js";
+import { diagnoseFindings, repairer } from "../src/repair.js";
 import type { Job } from "../src/state.js";
+import type { Request, StopReason } from "../src/tools.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -67,6 +68,47 @@ it("keeps identical findings in sibling files together even if the model splits 
       [b.path]: source + "\n// other context",
     }),
   ).toHaveLength(2);
+});
+it("maps successive abstentions to the original IDs and groups the remaining findings", async () => {
+  const files = {
+    [a.path]:
+      source + "\nexport function first(x){return render(firstValue(x))}",
+    [b.path]:
+      source + "\nexport function second(x){return render(secondValue(x))}",
+  };
+  const targets = [
+    a,
+    { ...a, id: "3", line: 2, end: 2 },
+    { ...b, id: "4", line: 2, end: 2 },
+    b,
+  ];
+  const declined = new Map<string, StopReason>();
+  const decline =
+    (abstention: StopReason, quote: string) => async (req: Request) =>
+      readDecision({ result: { abstention, index: 1, quote } }, req, []);
+  vi.spyOn(model, "ask")
+    .mockImplementationOnce(decline("missing_context", "firstValue(x)"))
+    .mockImplementationOnce(decline("unsafe_change", "secondValue(x)"))
+    .mockResolvedValueOnce([
+      {
+        ...diagnosis,
+        members: [
+          { index: 0, quote: "render(x)" },
+          { index: 1, quote: "render(x)" },
+        ],
+      },
+    ]);
+  const jobs = await diagnoseFindings(
+    agent,
+    { ...seed, targets },
+    files,
+    declined,
+  );
+  expect([...declined]).toEqual([
+    ["3", "missing_context"],
+    ["4", "unsafe_change"],
+  ]);
+  expect(jobs).toMatchObject([{ targets: [a, b] }]);
 });
 it("limits previous candidates to approved current targets and never includes protected content", async () => {
   const ask = vi

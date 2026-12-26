@@ -381,7 +381,7 @@ it.each([
   [new Error("Model process exited"), 1],
   [new Error("Model timed out"), 1],
   [new Error("Missing tool decision"), 1],
-  [new Abstention("unsafe_change"), 1],
+  [new Abstention("unsafe_change", 0), 1],
 ] as const)("does not automatically resume %s", async (error, attempts) => {
   const { ledger, api, seed } = setup();
   api.propose = async () => {

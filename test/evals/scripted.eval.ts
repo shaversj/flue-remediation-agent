@@ -1,4 +1,5 @@
 import { digest } from "../../src/rules.js";
+import { graderVersion } from "../../src/evals/grade.js";
 import { register } from "../../src/evals/suite.js";
 import { replay } from "./scripted.js";
 
@@ -11,6 +12,6 @@ register("scripted", async (c) => ({
     rules: "scripted",
     fixtures: digest(JSON.stringify(c)),
     runtime: "scripted",
-    ...(c.canary ? { grader: "source-and-pr-evidence-v2" } : {}),
+    ...graderVersion(c),
   },
 }));

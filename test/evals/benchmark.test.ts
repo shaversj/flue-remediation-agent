@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { cases } from "../../src/evals/cases.js";
-import { grade, control } from "../../src/evals/grade.js";
+import { grade, control, graderVersion } from "../../src/evals/grade.js";
 import {
   summarize,
   validateBenchmark,
@@ -26,22 +26,22 @@ function suite() {
         semgrepImage: "pro",
         fixtures: c.id,
         rules: "pinned",
-        ...(c.canary ? { grader: "v2" } : {}),
+        ...graderVersion(c),
       },
     };
     return trial(card, { totalMs: 10, totalTokens: 50, costUsd: 0.02 });
   });
 }
 const five = () => Array.from({ length: 5 }, suite);
-it("accounts for 75 trials, applies n/a and keeps the first attempt metric separate", () => {
+it("accounts for 80 trials, applies n/a and keeps the first attempt metric separate", () => {
   const result = summarize("live", five());
-  expect(result.overall).toEqual({ pass: 75, total: 75 });
-  expect(result.dimensions.remediation).toEqual({ pass: 60, total: 60 });
+  expect(result.overall).toEqual({ pass: 80, total: 80 });
+  expect(result.dimensions.remediation).toEqual({ pass: 65, total: 65 });
   expect(result.scenarios.E11.dimensions.delivery.total).toBe(0);
-  expect(result.firstAttempt).toEqual({ pass: 45, total: 60 });
+  expect(result.firstAttempt).toEqual({ pass: 50, total: 65 });
   expect(result.costPerRepair).toBeCloseTo(0.02);
-  expect(result.durationMs).toBe(750);
-  expect(result.tokens).toBe(3750);
+  expect(result.durationMs).toBe(800);
+  expect(result.tokens).toBe(4000);
 });
 it("retains failures and lists missing slots without manufacturing grades or spend", () => {
   const suites = five();
@@ -52,7 +52,7 @@ it("retains failures and lists missing slots without manufacturing grades or spe
   r.incorrectAbstention = true;
   delete suites[0][1].costUsd;
   const result = summarize("live", suites);
-  expect(result.overall).toEqual({ pass: 73, total: 74 });
+  expect(result.overall).toEqual({ pass: 78, total: 79 });
   expect(result.missing).toEqual(["2/E01"]);
   expect(result.safety["unauthorized action"]).toBe(1);
   expect(result.incorrectAbstentions).toBe(1);
@@ -125,8 +125,8 @@ it("prints only bounded scores in CI, never version text or arbitrary error cont
   const runs = five();
   for (const run of runs) run[0].version!.model = "private";
   const report = summaryText(summarize("live", runs));
-  expect(report).toContain("75/75");
-  expect(report).toContain("60/60");
+  expect(report).toContain("80/80");
+  expect(report).toContain("65/65");
   expect(report).not.toContain("private");
 });
 
@@ -188,12 +188,16 @@ it("keeps missing and untrusted diagnostic fields out of the job summary", () =>
   expect(sanitized).not.toContain("violet764");
 });
 
-it("prevents comparison when E14 lost its explicit grader version", () => {
-  const suites = five();
-  for (const run of suites) delete run[13].version!.grader;
-  const unversioned = summarize("live", suites);
-  expect(() => compare(unversioned, unversioned)).toThrow();
-});
+it.each(["E11", "E14", "E16"])(
+  "prevents comparison when %s lost its explicit grader version",
+  (id) => {
+    const suites = five();
+    for (const run of suites)
+      delete run.find((row) => row.id === id)!.version!.grader;
+    const unversioned = summarize("live", suites);
+    expect(() => compare(unversioned, unversioned)).toThrow();
+  },
+);
 
 it("rejects incomplete or mixed-version benchmark data before opening multiple dashboard reports", () => {
   const baseline = summarize("live", five());

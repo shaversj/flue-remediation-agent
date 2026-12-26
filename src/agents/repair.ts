@@ -31,8 +31,14 @@ const changes = v.array(
 );
 export async function perform(req: Request, collect?: Collect) {
   const model = selectModel(process.env.FLUE_MODEL);
-  let result: Group[] | Proposal | { abstention: StopReason } | undefined;
-  let rechecked = false;
+  // Flue runs every call in a batch, even after a tool returns terminate.
+  // Keep the first validated decision across the batch and any follow-up turns.
+  let result:
+    | Group[]
+    | Proposal
+    | { abstention: StopReason; index: number; quote: string }
+    | undefined;
+  const rechecked = new Set<number>();
   let rejection: string | undefined;
   const { files, targets, diagnosis, testRoots } = req;
   const allowed = targets.map((t) => t.path);
@@ -88,6 +94,7 @@ export async function perform(req: Request, collect?: Collect) {
       description: "Read approved source starting at a 1-based line",
       input: v.object({ path: v.string(), line: v.number() }),
       async run({ data }) {
+        if (result !== undefined) return { terminate: true };
         return {
           output: Object.hasOwn(files, data.path)
             ? files[data.path]
@@ -104,6 +111,7 @@ export async function perform(req: Request, collect?: Collect) {
       description: "Find calls by literal identifier",
       input: v.object({ term: v.string() }),
       async run({ data }) {
+        if (result !== undefined) return { terminate: true };
         return {
           output: Object.entries(files)
             .filter(([, s]) => s.includes(data.term))
@@ -125,6 +133,7 @@ export async function perform(req: Request, collect?: Collect) {
         quote: v.string(),
       }),
       async run({ data }) {
+        if (result !== undefined) return { terminate: true };
         const hit = targets[data.index];
         if (!confirmsHit(hit, data.quote, files)) {
           rejection = "Unconfirmed abstention";
@@ -136,9 +145,9 @@ export async function perform(req: Request, collect?: Collect) {
         if (
           (!diagnosis || req.failure) &&
           data.reason === "missing_context" &&
-          !rechecked
+          !rechecked.has(data.index)
         ) {
-          rechecked = true;
+          rechecked.add(data.index);
           return {
             output: {
               instruction: diagnosis ? prompts.review : prompts.recheck,
@@ -153,7 +162,11 @@ export async function perform(req: Request, collect?: Collect) {
             },
           };
         }
-        result = { abstention: data.reason };
+        result = {
+          abstention: data.reason,
+          index: data.index,
+          quote: data.quote,
+        };
         return { terminate: true };
       },
     });
@@ -175,6 +188,7 @@ export async function perform(req: Request, collect?: Collect) {
           ),
         }),
         async run({ data }) {
+          if (result !== undefined) return { terminate: true };
           try {
             result = validateGroups(data.groups, targets, files, []);
             return { terminate: true };
@@ -193,6 +207,7 @@ export async function perform(req: Request, collect?: Collect) {
           "Validate edits and see changed fragments. Each before is unique exact text, empty only for a new test.",
         input: v.object({ edits: changes }),
         async run({ data }) {
+          if (result !== undefined) return { terminate: true };
           try {
             check(data.edits);
             return { output: JSON.stringify(data.edits).slice(0, 8000) };
@@ -211,6 +226,7 @@ export async function perform(req: Request, collect?: Collect) {
           coverage: v.string(),
         }),
         async run({ data }) {
+          if (result !== undefined) return { terminate: true };
           try {
             check(data.edits);
             result = validateProposal(data, []);

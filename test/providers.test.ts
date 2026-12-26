@@ -41,10 +41,18 @@ it.each([
     );
     const child = new EventEmitter();
     const send = vi.fn(() =>
-      child.emit("message", { result: { abstention: "unsafe_change" } }),
+      child.emit("message", {
+        result: { abstention: "unsafe_change", index: 0, quote: "ok" },
+      }),
     );
     fork.mockReturnValueOnce(Object.assign(child, { send, kill: vi.fn() }));
-    const input = { files: { "src/ok.js": "ok" }, testRoots: [], targets: [] };
+    const input = {
+      files: { "src/ok.js": "ok" },
+      testRoots: [],
+      targets: [
+        { path: "src/ok.js", line: 1, end: 1, rule: "test", signature: "hit" },
+      ],
+    };
     await expect(selected.ask(input)).rejects.toThrow("Insufficient evidence");
     expect(send).toHaveBeenCalledWith(input);
     const [entry, , { cwd, env, timeout }] = fork.mock.lastCall!;

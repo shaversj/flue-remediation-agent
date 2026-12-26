@@ -186,7 +186,7 @@ function run() {
       reportErrors.push(...errors.map((e) => "Run " + i + " · " + e));
       suites.push(rows);
       if (repeat) {
-        // Persist all 75 slots after each suite, even if a later run is interrupted.
+        // Persist missing slots after each suite, even if a later run is interrupted.
         const slots = Array.from({ length: count }, (_, n) => suites[n] ?? []);
         const data = { ...summarize(mode, slots), runIds, reportErrors };
         writeFileSync(

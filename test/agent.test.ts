@@ -156,7 +156,25 @@ it("allows an unresolved finding to stop after a single context check", async ()
   });
   await expect(perform(req)).resolves.toEqual({
     abstention: "missing_context",
+    ...member,
   });
+});
+it("rechecks missing context separately for each finding in a diagnosis", async () => {
+  const path = "src/other.js";
+  turn.mockImplementationOnce(async () => {
+    const stop = (index: number) =>
+      call("abstain", { ...member, index, reason: "missing_context" });
+    expect((await stop(0)).terminate).toBeFalsy();
+    expect((await stop(1)).output).toMatchObject({ path });
+    expect((await stop(1)).terminate).toBe(true);
+  });
+  await expect(
+    perform({
+      ...req,
+      files: { ...req.files, [path]: "function other(x) { return render(x) }" },
+      targets: [...req.targets, { ...req.targets[0], path }],
+    }),
+  ).resolves.toEqual({ ...member, index: 1, abstention: "missing_context" });
 });
 it("requires a real source quote and honors an existing protection without proposing edits", async () => {
   const safe = { ...req, files: { "src/item.js": "return render(encode(x))" } };
@@ -177,8 +195,39 @@ it("requires a real source quote and honors an existing protection without propo
   });
   await expect(perform(safe)).resolves.toEqual({
     abstention: "already_protected",
+    index: 0,
+    quote: "encode(x)",
   });
 });
+it.each(["abstain then patch", "patch then abstain", "two patches"])(
+  "keeps the first validated repair decision in the same response (%s)",
+  async (order) => {
+    const patch = {
+      edits: [
+        {
+          path: "src/item.js",
+          before: "render(x)",
+          after: "render(encode(x))",
+        },
+      ],
+      rationale: "Encode output",
+      coverage: "No test roots",
+    };
+    const stop = { ...member, reason: "unsafe_change" };
+    turn.mockImplementationOnce(async () => {
+      if (order === "abstain then patch") await call("abstain", stop);
+      await call("submit_patch", patch);
+      if (order === "patch then abstain") await call("abstain", stop);
+      if (order === "two patches")
+        await call("submit_patch", { ...patch, rationale: "Replacement" });
+    });
+    await expect(perform({ ...req, diagnosis })).resolves.toEqual(
+      order === "abstain then patch"
+        ? { ...member, abstention: stop.reason }
+        : patch,
+    );
+  },
+);
 it("rejects empty coverage inside the tool so a correction can use the same attempt", async () => {
   const patch = {
     edits: [
@@ -208,13 +257,18 @@ it("keeps a specific rejection if no valid patch follows", async () => {
   );
 });
 it("distinguishes an explicit abstention from missing or malformed responses", () => {
-  expect(() =>
-    readDecision({ result: { abstention: "missing_context" } }, req, []),
-  ).toThrow("Insufficient evidence for repair");
+  const stop = { abstention: "missing_context", ...member };
+  expect(() => readDecision({ result: stop }, req, [])).toThrow(
+    "Insufficient evidence for repair",
+  );
   for (const response of [
     {},
     { result: null },
-    { result: { abstention: "invented" } },
+    { result: { abstention: "missing_context" } },
+    { result: { ...stop, abstention: "invented" } },
+    { result: { ...stop, index: 1 } },
+    { result: { ...stop, index: 0.5 } },
+    { result: { ...stop, quote: "not flagged" } },
   ])
     expect(() => readDecision(response, req, [])).toThrow(
       "Unexpected tool response",
@@ -317,7 +371,7 @@ it("gives an uncertain retry one more look at the previous candidate before abst
       failure: "Regression tests failed",
       previous,
     }),
-  ).resolves.toEqual({ abstention: "missing_context" });
+  ).resolves.toEqual({ abstention: "missing_context", ...member });
 });
 it("requires the checked path to replace the reported join even when formatting changes", async () => {
   const path = "files.ts",

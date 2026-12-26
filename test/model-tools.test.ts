@@ -1,7 +1,7 @@
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { perform } from "../src/agents/repair.js";
 import { selectModel } from "../src/providers.js";
 
@@ -10,7 +10,10 @@ function toolResponse(
   { provider, id: model }: ReturnType<typeof selectModel>,
   name: string,
   data: unknown,
+  ...additional: { name: string; data: unknown }[]
 ) {
+  if (provider === "openai" && additional.length)
+    throw Error("The OpenAI stub only supports one tool call");
   const args = JSON.stringify(data);
   const usage = { input_tokens: 10, output_tokens: 5, total_tokens: 15 };
   const item = {
@@ -74,22 +77,27 @@ function toolResponse(
               usage,
             },
           },
-          {
-            type: "content_block_start",
-            index: 0,
-            content_block: {
-              type: "tool_use",
-              id: "toolu_test",
-              name,
-              input: {},
+          ...[{ name, data }, ...additional].flatMap((call, index) => [
+            {
+              type: "content_block_start",
+              index,
+              content_block: {
+                type: "tool_use",
+                id: "toolu_test_" + index,
+                name: call.name,
+                input: {},
+              },
             },
-          },
-          {
-            type: "content_block_delta",
-            index: 0,
-            delta: { type: "input_json_delta", partial_json: args },
-          },
-          { type: "content_block_stop", index: 0 },
+            {
+              type: "content_block_delta",
+              index,
+              delta: {
+                type: "input_json_delta",
+                partial_json: JSON.stringify(call.data),
+              },
+            },
+            { type: "content_block_stop", index },
+          ]),
           {
             type: "message_delta",
             delta: { stop_reason: "tool_use", stop_sequence: null },
@@ -149,6 +157,82 @@ it.each([
     expect(body.model).toBe(model.id);
     expect(body.tools).toContainEqual(expect.objectContaining({ name }));
   }
+});
+
+describe("multiple calls in one MiniMax response", () => {
+  const files = { "display.js": "render(x)", "lookup.js": "boundQuery(x)" };
+  const members = Object.values(files).map((quote, index) => ({
+    index,
+    quote,
+  }));
+  const request = {
+    files,
+    targets: Object.keys(files).map((path) => ({
+      path,
+      line: 1,
+      end: 1,
+      rule: "test",
+      signature: path,
+    })),
+    testRoots: [],
+  };
+  const groups = [
+    {
+      members,
+      cause: "Raw output",
+      pattern: "Encode text",
+      callers: "display",
+    },
+  ];
+  const diagnose = { name: "diagnose", data: { groups } };
+  const abstain = {
+    name: "abstain",
+    data: { ...members[1], reason: "already_protected" },
+  };
+  const declined = { ...members[1], abstention: "already_protected" };
+  const otherStop = {
+    name: "abstain",
+    data: { ...members[0], reason: "unsafe_change" },
+  };
+  const otherDiagnosis = {
+    name: "diagnose",
+    data: { groups: [{ ...groups[0], cause: "Different cause" }] },
+  };
+  const invalid = { name: "diagnose", data: { groups: [] } };
+  const read = { name: "read_source", data: { path: "display.js", line: 1 } };
+
+  it.each([
+    ["abstain then diagnose", [abstain, diagnose], declined],
+    ["diagnose then abstain", [diagnose, abstain], groups],
+    ["two abstentions", [abstain, otherStop], declined],
+    ["two diagnoses", [diagnose, otherDiagnosis], groups],
+    ["extra calls after acceptance", [abstain, invalid, read], declined],
+    ["rejection before acceptance", [invalid, abstain], declined],
+  ] as const)(
+    "keeps the first validated decision for %s",
+    async (_, calls, expected) => {
+      const model = selectModel("minimax/MiniMax-M4");
+      using home = mkdtempDisposableSync(join(tmpdir(), "flue-tools-"));
+      vi.stubEnv("HOME", home.path);
+      vi.stubEnv("FLUE_MODEL", model.specifier);
+      vi.stubEnv(model.keyName, "offline-key");
+      const [first, ...rest] = calls;
+      // Flue continues a batch if an earlier tool returned correction feedback.
+      using send = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(
+          toolResponse(model, first.name, first.data, ...rest),
+        )
+        .mockResolvedValueOnce(toolResponse(model, "diagnose", { groups }));
+      const turns: string[][] = [];
+      const result = await perform(request, (turn) => turns.push(turn.tools));
+      expect(send).toHaveBeenCalledTimes(first === invalid ? 2 : 1);
+      const names = calls.map((call) => call.name);
+      if (first === invalid) names.push("diagnose");
+      expect(turns.flat()).toEqual(names);
+      expect(result).toEqual(expected);
+    },
+  );
 });
 
 it.each([401, 429, "recovery"] as const)(

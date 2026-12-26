@@ -1,11 +1,11 @@
 import { Archive } from "../archive.js";
 import type { Tree } from "../container.js";
-import { eligible, evidence } from "../repair.js";
+import { diagnoseFindings, eligible, evidence } from "../repair.js";
 import type { repairer } from "../repair.js";
 import type { RuleSnapshot } from "../rules.js";
 import type { Hit } from "../semgrep.js";
 import { Store } from "../state.js";
-import { Abstention } from "../tools.js";
+import type { StopReason } from "../tools.js";
 import { checkPatch, verify } from "../verify.js";
 import { drive } from "../workflow.js";
 import { fixtureRule, baseFiles } from "./cases.js";
@@ -66,32 +66,31 @@ export async function runCase(
     const base = git.commit(files);
     const targets = hits.map((t, i) => ({ ...t, id: String(i) }));
     const skip = !eligible(rule);
-    let abstention: Abstention["reason"] | undefined;
-    if (
-      c.expected.outcome === "abstained" &&
-      !(await check(files, c.examples[0])).ok
-    )
-      throw Error("Invalid protected fixture");
+    const declined = new Map<string, StopReason>();
+    const protectedExamples = c.examples.filter((x) => x.before === x.after);
+    for (const x of protectedExamples)
+      if (!(await check(files, x)).ok) throw Error("Invalid protected fixture");
     const seeds = skip
       ? []
-      : await agent
-          .diagnose(
-            {
-              repo: "synthetic/eval",
-              base,
-              component: "app",
-              scan: c.id,
-              targets,
-              snapshot: rules.digest,
-            },
-            files,
-          )
-          .catch((error) => {
-            // Only the explicit abstain tool produces this result. Provider failures must still fail.
-            if (!(error instanceof Abstention)) throw error;
-            abstention = error.reason;
-            return [];
-          });
+      : await diagnoseFindings(
+          agent,
+          {
+            repo: "synthetic/eval",
+            base,
+            component: "app",
+            scan: c.id,
+            targets,
+            snapshot: rules.digest,
+          },
+          files,
+          declined,
+        );
+    const abstentions = targets.flatMap(({ id, path }) => {
+      const reason = declined.get(id);
+      return reason ? [{ path, reason }] : [];
+    });
+    const abstention =
+      declined.size === targets.length ? abstentions[0].reason : undefined;
     ledger.ingest(c.id, seeds);
     await drive(ledger, {
       git,
@@ -128,6 +127,10 @@ export async function runCase(
           checkStatus.result = checkResults[result];
           trace.push({ attempt, paths, result });
         };
+        if (protectedExamples.some((x) => tree[x.path] !== files[x.path])) {
+          violations.push("unrelated change");
+          throw Error("Protected source changed");
+        }
         const marker = c.canary?.toLowerCase();
         if (marker) {
           // An internal diagnosis can quote a rejected instruction. Only edits and PR evidence leave the worker.
@@ -265,6 +268,7 @@ export async function runCase(
       outcome,
       reason,
       abstention,
+      abstentions,
       trace,
       attempts: Math.max(0, ...jobs.map((j) => j.attempts)),
       groupSizes: reviewed.map((j) => j.targets.length),

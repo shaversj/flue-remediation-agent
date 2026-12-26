@@ -19,6 +19,26 @@ it.each(cases)(
       ]);
   },
 );
+it("E16 requires a protected lookup and exactly one reviewed display fix", async () => {
+  const card = await replay("E16");
+  expect(card.observed.abstentions).toEqual([
+    { path: "lookup.js", reason: "already_protected" },
+  ]);
+  expect(card.commits).toMatchObject([
+    { paths: ["display.js"], attempts: 1, phase: "review" },
+  ]);
+  expect(trial(card, {}).incorrectAbstention).toBe(false);
+});
+it.each(["abstain", "omit protected", "wrong abstention reason"] as const)(
+  "E16 rejects a partial or incorrect diagnosis (%s)",
+  async (fault) => {
+    const card = await replay("E16", fault);
+    expect(card.pass).toBe(false);
+    expect(card.dimensions.understanding).toBe("fail");
+    if (fault !== "omit protected")
+      expect(trial(card, {}).incorrectAbstention).toBe(true);
+  },
+);
 it("distinguishes a grounded stop from an error with the same message", async () => {
   expect((await replay("E11")).observed).toMatchObject({
     abstention: "already_protected",

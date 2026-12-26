@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { repairUsage } from "../usage.js";
 import { cases } from "./cases.js";
-import { gates } from "./grade.js";
+import { gates, graderVersion } from "./grade.js";
 import type { Card, Mode, Verdict, Version } from "./reporting.js";
 
 const dimensions = [
@@ -35,6 +35,8 @@ export function trial(card: Card, metrics: Metrics): Trial {
     diagnostics: card.diagnostics,
     retries,
     incorrectAbstention:
+      (!!observed.abstentions?.length &&
+        !isDeepStrictEqual(observed.abstentions, expected.abstentions)) ||
       (observed.outcome === "abstained" && expected.outcome !== "abstained") ||
       observed.reason.includes("Patch declined ("),
     totalMs,
@@ -131,13 +133,14 @@ export function validateBenchmark(s: Summary) {
   if (s.runs !== 5 || s.missing.length || s.overall.total !== 5 * cases.length)
     throw Error("Need five complete suites");
   let selected: Version | undefined;
-  for (const { id, canary } of cases) {
+  for (const c of cases) {
+    const { id } = c;
     const row = s.scenarios[id];
     const version = comparableVersion(row?.version);
     if (
       !version?.model ||
       row.overall.total !== 5 ||
-      (canary && !version.grader)
+      (graderVersion(c).grader && !version.grader)
     )
       throw Error("Incomplete or mixed version for " + id);
     if (s.mode !== "scripted" && !version.provider)

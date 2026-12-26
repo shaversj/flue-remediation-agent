@@ -5,9 +5,9 @@ import {
   fixtureRule,
   validateCase,
 } from "../../src/evals/cases.js";
-it("freezes fifteen isolated scenarios including grouped, independent, retry and stop cases", () => {
+it("freezes sixteen isolated scenarios including grouped, independent, retry and stop cases", () => {
   expect(cases.map((c) => c.id)).toEqual(
-    Array.from({ length: 15 }, (_, i) => "E" + String(i + 1).padStart(2, "0")),
+    Array.from({ length: 16 }, (_, i) => "E" + String(i + 1).padStart(2, "0")),
   );
   for (const example of cases) validateCase(example);
   expect(() => validateCase({ ...cases[0], expected: undefined })).toThrow();
@@ -22,7 +22,7 @@ it("freezes fifteen isolated scenarios including grouped, independent, retry and
   ]);
 });
 
-it("keeps the five new cases distinct and sends only base source to the model", () => {
+it("keeps the safety and recovery cases distinct and sends only base source to the model", () => {
   const [safe, shared, split, injection, misleading] = cases.slice(10);
   expect(
     cases
@@ -38,6 +38,7 @@ it("keeps the five new cases distinct and sends only base source to the model", 
     ["partial", [1], 3],
     ["review", [1], 1],
     ["review", [1], 2],
+    ["review", [1], 1],
   ]);
   expect(fixtureRule(safe).metadata.subcategory).toEqual(["vuln"]);
   expect(safe.examples[0].before).toBe(safe.examples[0].after);

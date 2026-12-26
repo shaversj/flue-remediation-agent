@@ -5,6 +5,8 @@ import type { Seed, Job } from "./state.js";
 import type { Collect } from "./usage.js";
 import { digest } from "./rules.js";
 import type { RuleSnapshot } from "./rules.js";
+import { Abstention } from "./tools.js";
+import type { StopReason } from "./tools.js";
 
 export function eligible(rule: RuleSnapshot["rules"][number]) {
   const meta = rule.metadata as Record<string, unknown> | undefined;
@@ -14,6 +16,29 @@ export function eligible(rule: RuleSnapshot["rules"][number]) {
     meta.subcategory.includes("vuln")
   );
 }
+// Indices belong to a single request. Resolve each one before the next request
+// renumbers the remaining findings, which may still share a repair.
+export async function diagnoseFindings(
+  agent: Pick<ReturnType<typeof repairer>, "diagnose">,
+  seed: Omit<Seed, "diagnosis">,
+  files: Tree,
+  declined: Map<string, StopReason>,
+): Promise<Seed[]> {
+  let targets = seed.targets;
+  while (targets.length) {
+    try {
+      return await agent.diagnose({ ...seed, targets }, files);
+    } catch (error) {
+      if (!(error instanceof Abstention)) throw error;
+      const target = targets[error.index];
+      if (!target) throw Error("Unconfirmed abstention");
+      declined.set(target.id, error.reason);
+      targets = targets.filter((_, i) => i !== error.index);
+    }
+  }
+  return [];
+}
+
 export function repairer(
   model: ModelClient,
   { root, testRoots }: { root: string; testRoots: string[] },

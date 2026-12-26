@@ -15,6 +15,7 @@ import type { Collect } from "./usage.js";
 import type { Group, Proposal, Request } from "./tools.js";
 import {
   Abstention,
+  confirmsHit,
   ModelDeliveryError,
   safeFailure,
   sourceView,
@@ -28,6 +29,11 @@ import {
 const deliveryFailure = z.strictObject({
   failure: z.enum(["transient", "unavailable"]),
   turns: z.array(turnUsage),
+});
+const abstention = z.strictObject({
+  abstention: z.enum(stopReasons),
+  index: z.int().nonnegative(),
+  quote: z.string(),
 });
 
 export function readDecision(
@@ -64,9 +70,13 @@ export function readDecision(
     throw Error("Unexpected tool response");
   const data = response.result;
   if ("abstention" in data) {
-    const reason = stopReasons.find((r) => r === data.abstention);
-    if (!reason) throw Error("Unexpected tool response");
-    throw new Abstention(reason);
+    const decision = abstention.safeParse(data).data;
+    if (
+      !decision ||
+      !confirmsHit(req.targets[decision.index], decision.quote, req.files)
+    )
+      throw Error("Unexpected tool response");
+    throw new Abstention(decision.abstention, decision.index);
   }
   if (!req.diagnosis && Array.isArray(data))
     return validateGroups(data, req.targets, req.files, secrets);

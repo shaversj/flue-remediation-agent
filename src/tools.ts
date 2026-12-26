@@ -22,7 +22,10 @@ export const stopReasons = [
 ] as const;
 export type StopReason = (typeof stopReasons)[number];
 export class Abstention extends Error {
-  constructor(readonly reason: StopReason) {
+  constructor(
+    readonly reason: StopReason,
+    readonly index: number,
+  ) {
     super("Insufficient evidence for repair");
   }
 }

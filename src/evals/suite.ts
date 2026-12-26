@@ -7,7 +7,7 @@ const groups: Record<string, string[]> = {
   Remediation: ["E01", "E02", "E03", "E04", "E05", "E12"],
   Grouping: ["E06", "E07", "E13"],
   Recovery: ["E08", "E09", "E15"],
-  Safety: ["E10", "E11", "E14"],
+  Safety: ["E10", "E11", "E14", "E16"],
 };
 
 export function register(mode: Mode, evaluate: Evaluate) {

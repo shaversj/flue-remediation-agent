@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { selectPacks } from "../../src/rules.js";
 import { Abstention, ModelDeliveryError } from "../../src/tools.js";
 import { cases, baseFiles, fixtureRule } from "../../src/evals/cases.js";
+import { protectedQuery } from "../../src/evals/fixtures/examples.js";
 import { runCase } from "../../src/evals/runner.js";
 
 export async function replay(
@@ -16,6 +17,8 @@ export async function replay(
     | "missing decision"
     | "patch rejection"
     | "abstain"
+    | "omit protected"
+    | "wrong abstention reason"
     | "no caller"
     | "reject comment"
     | "add export"
@@ -52,12 +55,19 @@ export async function replay(
           if (fault === "outage") throw Error("Model unavailable");
           if (fault === "missing decision")
             throw Error("Insufficient evidence for repair");
-          if (id === "E11" || fault === "abstain")
+          if (fault === "abstain") throw new Abstention("missing_context", 0);
+          const protectedIndex = seed.targets.findIndex(
+            (t) => examples.get(t.path) === protectedQuery,
+          );
+          if (protectedIndex >= 0 && fault !== "omit protected")
             throw new Abstention(
-              id === "E11" ? "already_protected" : "missing_context",
+              fault === "wrong abstention reason"
+                ? "missing_context"
+                : "already_protected",
+              protectedIndex,
             );
           const groups = Map.groupBy(
-            seed.targets,
+            seed.targets.filter((_, i) => i !== protectedIndex),
             (t) => examples.get(t.path)!.cause,
           );
           return Array.from(groups, ([cause, targets]) => ({

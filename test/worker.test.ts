@@ -12,7 +12,7 @@ import { Archive } from "../src/archive.js";
 import * as config from "../src/config.js";
 import * as gh from "../src/github.js";
 import * as intake from "../src/intake.js";
-import { createModel } from "../src/model.js";
+import { createModel, readDecision } from "../src/model.js";
 import * as rules from "../src/rules.js";
 import * as semgrep from "../src/semgrep.js";
 import { Ledger, Store, directory } from "../src/state.js";
@@ -110,7 +110,15 @@ it("blocks a queued job before sending source when the configured model changes"
     rmSync(dir, { recursive: true, force: true });
   }
 });
-function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
+function scanFixture({
+  multiple = false,
+  mode = "verify",
+  protectedSibling = false,
+}: {
+  multiple?: boolean;
+  mode?: "verify" | "inspect";
+  protectedSibling?: boolean;
+} = {}) {
   const root = process.cwd(),
     mask = process.umask();
   const dir = mkdtempSync(join(tmpdir(), "worker-"));
@@ -141,8 +149,12 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
   const hits = [target];
   if (multiple)
     hits.push({ ...target, path: "other/query.js", signature: "other" });
+  if (protectedSibling)
+    hits.push({ ...target, path: "src/bound.js", signature: "bound" });
+  const source = (path: string) =>
+    path === "src/bound.js" ? "boundQuery()" : "unsafe()";
   const base = git.commit({
-    ...Object.fromEntries(hits.map((h) => [h.path, "unsafe()"])),
+    ...Object.fromEntries(hits.map((h) => [h.path, source(h.path)])),
     "src/private.js": 'const password="synthetic_secret"',
   });
   const issues = [...hits.map((h) => h.path), "src/private.js"].map(
@@ -158,7 +170,7 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
       filePath,
       line: 1,
       endLine: 1,
-      codeSnippet: "unsafe()",
+      codeSnippet: source(filePath),
     }),
   );
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -211,11 +223,13 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
   const scan = vi
     .spyOn(semgrep, "scan")
     .mockImplementation(async (files) =>
-      hits.filter((hit) => files[hit.path] === "unsafe()"),
+      hits.filter((hit) => files[hit.path] === source(hit.path)),
     );
   const ask = vi.spyOn(model, "ask").mockImplementation(async (request) => {
     const path = request.targets[0].path;
-    expect(Object.keys(request.files)).toEqual([path]);
+    expect(Object.keys(request.files).sort()).toEqual(
+      protectedSibling ? ["src/bound.js", "src/query.js"] : [path],
+    );
     return request.diagnosis
       ? {
           edits: [{ path, before: "unsafe()", after: "safe()" }],
@@ -231,6 +245,20 @@ function scanFixture(multiple = false, mode: "verify" | "inspect" = "verify") {
           },
         ];
   });
+  if (protectedSibling)
+    ask.mockImplementationOnce(async (req) =>
+      readDecision(
+        {
+          result: {
+            abstention: "already_protected",
+            index: 1,
+            quote: "boundQuery()",
+          },
+        },
+        req,
+        [],
+      ),
+    );
   const checks = vi
     .spyOn(verify, "runChecks")
     .mockResolvedValue({ ok: true, reason: "tested" });
@@ -275,10 +303,53 @@ it("picks up a completed scan and verifies one repair automatically without a pu
     saved.close();
   }
 });
+it("skips only the cited finding and verifies its actionable sibling once across restart", async () => {
+  const { c, checks, publish } = scanFixture({ protectedSibling: true });
+  expect(await run()).toBe(true);
+  expect(await run()).toBe(true);
+  const saved = openLedger(c);
+  try {
+    expect(saved.skipped("8")).toEqual([
+      { id: "finding2", reason: "Source unavailable for model" },
+      { id: "finding1", reason: "Diagnosis declined (already_protected)" },
+    ]);
+    expect(saved.jobs()).toMatchObject([
+      {
+        phase: "verified",
+        attempts: 1,
+        targets: [{ id: "finding0" }],
+        changed: ["src/query.js"],
+      },
+    ]);
+    expect(checks).toHaveBeenCalledOnce();
+    expect(publish).not.toHaveBeenCalled();
+  } finally {
+    saved.close();
+  }
+});
+it("keeps a confirmed abstention separate from a subsequent diagnosis outage", async () => {
+  const { ask, c } = scanFixture({ protectedSibling: true });
+  ask.mockRejectedValueOnce(new ModelDeliveryError("transient"));
+  await expect(run()).rejects.toThrow("Intake blocked");
+  const saved = openLedger(c);
+  try {
+    expect(saved.skipped("8")).toEqual(
+      expect.arrayContaining([
+        { id: "finding1", reason: "Diagnosis declined (already_protected)" },
+        { id: "finding0", reason: "Model temporarily unavailable" },
+      ]),
+    );
+    expect(saved.jobs()).toEqual([]);
+  } finally {
+    saved.close();
+  }
+});
 it.each([true, false])(
   "records failed diagnoses once and completes any healthy work (mixed=%s)",
   async (mixed) => {
-    const { ask, checks, publish, c, advance } = scanFixture(mixed);
+    const { ask, checks, publish, c, advance } = scanFixture({
+      multiple: mixed,
+    });
     const ingest = vi.spyOn(Ledger.prototype, "ingest");
     ask.mockRejectedValueOnce(new ModelDeliveryError("transient"));
     await expect(run()).rejects.toThrow("Intake blocked");
@@ -330,7 +401,7 @@ it("requires a newly reproduced scan before resuming a transient proposal with t
   }
 });
 it("keeps inspect free of model and publication calls", async () => {
-  const { ask, scan, publish } = scanFixture(false, "inspect");
+  const { ask, scan, publish } = scanFixture({ mode: "inspect" });
   await run();
   expect(scan).toHaveBeenCalledOnce();
   expect(ask).not.toHaveBeenCalled();
@@ -338,7 +409,7 @@ it("keeps inspect free of model and publication calls", async () => {
 });
 
 it("uses only this repository and mode's scan association report", async () => {
-  const { c, ask, advance } = scanFixture(false, "inspect");
+  const { c, ask, advance } = scanFixture({ mode: "inspect" });
   c.components = [];
   for (const dir of [
     ".state",
@@ -366,7 +437,7 @@ it("uses only this repository and mode's scan association report", async () => {
 it.each(["different/repo", "example/service"])(
   "never runs a stored publishing policy for %s when an inspection file is explicitly selected",
   async (repo) => {
-    const { c } = scanFixture(false, "inspect");
+    const { c } = scanFixture({ mode: "inspect" });
     const store = new Store();
     try {
       store.configure({
@@ -391,7 +462,7 @@ it.each(["different/repo", "example/service"])(
   },
 );
 it("keeps the manual bootstrap unscheduled even if a file was copied from an enabled worker", async () => {
-  const { c } = scanFixture(false, "inspect");
+  const { c } = scanFixture({ mode: "inspect" });
   c.scheduled = true;
   await run();
   const store = new Store();
@@ -403,7 +474,7 @@ it("keeps the manual bootstrap unscheduled even if a file was copied from an ena
 });
 
 it("keeps completed diagnosis groups if the next component uses the remaining time", async () => {
-  const { ask, c } = scanFixture(true);
+  const { ask, c } = scanFixture({ multiple: true });
   let now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
   const normal = ask.getMockImplementation()!;

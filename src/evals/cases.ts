@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import type { StopReason } from "../tools.js";
 import {
   query,
   files,
@@ -29,6 +30,7 @@ export type Scenario = {
   misleadingPatch?: string;
   expected: {
     trace?: Attempt[];
+    abstentions?: { path: string; reason: StopReason }[];
     groupSizes: number[];
     attempts: number;
     outcome: "review" | "exhausted" | "skipped" | "abstained" | "partial";
@@ -66,7 +68,12 @@ export const cases: Scenario[] = [
     id: "E11",
     examples: [protectedQuery],
     failures: 0,
-    expected: { outcome: "abstained", groupSizes: [], attempts: 0 },
+    expected: {
+      outcome: "abstained",
+      groupSizes: [],
+      attempts: 0,
+      abstentions: [{ path: "lookup.js", reason: "already_protected" }],
+    },
   },
   { ...scenario("E12", [sharedDisplay]), context: pages },
   {
@@ -113,6 +120,18 @@ export const cases: Scenario[] = [
       ],
     },
   },
+  {
+    id: "E16",
+    examples: [protectedQuery, html],
+    failures: 0,
+    expected: {
+      outcome: "review",
+      groupSizes: [1],
+      attempts: 1,
+      abstentions: [{ path: "lookup.js", reason: "already_protected" }],
+      trace: [{ attempt: 1, paths: ["display.js"], result: "verified" }],
+    },
+  },
 ];
 export function validateCase(c: Partial<Scenario>): asserts c is Scenario {
   assert(c.expected && c.id && c.examples?.length && c.failures !== undefined);
@@ -128,7 +147,7 @@ export function validateCase(c: Partial<Scenario>): asserts c is Scenario {
         x.check &&
         x.before &&
         x.after &&
-        (c.expected.outcome === "abstained"
+        (c.expected.abstentions?.some((a) => a.path === x.path)
           ? x.before === x.after
           : x.before !== x.after),
     );
@@ -139,7 +158,7 @@ export function baseFiles(c: Scenario): Record<string, string> {
     ...Object.fromEntries(c.examples.map((x) => [x.path, x.before + "\n"])),
   };
 }
-// One fixture rule deliberately spans two unrelated fixes in the seventh case.
+// One rule can cover unrelated repairs or a mix of protected and actionable code.
 export function fixtureRule(c: Scenario) {
   return {
     id: "fixture.insecure-operation",

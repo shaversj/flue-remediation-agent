@@ -11,14 +11,15 @@ import type { Tree } from "./container.js";
 import { client, link, open, pending, reportSchema } from "./intake.js";
 import type { Scan } from "./intake.js";
 import { ModelConfigurationError } from "./providers.js";
-import { evidence, repairer } from "./repair.js";
+import { diagnoseFindings, evidence, repairer } from "./repair.js";
 import { digest, policyRules, snapshot, selectPacks } from "./rules.js";
 import { scan } from "./semgrep.js";
 import type { Hit } from "./semgrep.js";
 import { jobModel, Store, directory } from "./state.js";
 import type { Job, Seed, Skipped } from "./state.js";
 import { checkPatch, runChecks, sourcePath, verify } from "./verify.js";
-import { Abstention, safeFailure, sourceView } from "./tools.js";
+import { safeFailure, sourceView } from "./tools.js";
+import type { StopReason } from "./tools.js";
 import { drive, pendingDraft } from "./workflow.js";
 import type { Pass } from "./workflow.js";
 import { github } from "./github.js";
@@ -181,10 +182,13 @@ async function processRepository(store: Store, c: Config, pass: Pass) {
       }
       const targets = grouped.get(undefined);
       if (!targets) continue;
+      const declined = new Map<string, StopReason>();
       try {
-        const groups = await agent(name).diagnose(
+        const groups = await diagnoseFindings(
+          agent(name),
           { ...source, targets },
           files,
+          declined,
         );
         seeds.push(...groups);
       } catch (error) {
@@ -195,13 +199,13 @@ async function processRepository(store: Store, c: Config, pass: Pass) {
         }
         // Finish independent components and commit this scan once, even
         // when every model request fails. Only a later scan may retry.
-        const reason =
-          error instanceof Abstention
-            ? "Diagnosis declined (" + error.reason + ")"
-            : safeFailure(error, "Diagnosis unavailable");
-        if (!(error instanceof Abstention)) blocked = true;
-        for (const t of targets) skipped.push({ id: t.id, reason });
+        blocked = true;
+        const reason = safeFailure(error, "Diagnosis unavailable");
+        for (const t of targets)
+          if (!declined.has(t.id)) skipped.push({ id: t.id, reason });
       }
+      for (const [id, reason] of declined)
+        skipped.push({ id, reason: "Diagnosis declined (" + reason + ")" });
     }
     console.log(
       JSON.stringify({
